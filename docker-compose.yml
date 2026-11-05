@@ -1,0 +1,17 @@
+services:
+  story-lite:
+    build: .
+    image: story-lite:latest
+    container_name: story-lite
+    # 内存/交换上限：防止单个容器吃满内存拖垮整机（2026-09-21 加）
+    mem_limit: 512m
+    memswap_limit: 512m
+    restart: unless-stopped
+    ports:
+      - "8777:8777"          # 仅内网；不配置路由器/wicp 公网转发
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/data
+      - PORT=8777
