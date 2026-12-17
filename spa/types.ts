@@ -32,6 +32,7 @@ export interface Story {
   story_template?: string;
   detail_method?: string; // 细纲方法论套名（空=内置默认）
   mode?: "simple" | "full";    // 界面模式：simple=简易（折叠高级）；full=完整（缺省）
+  default_style?: string;      // 故事默认写作要求（缺省=默认写作要求）
   planned_volumes?: number; // 计划分卷数（volumes 架构；空=AI 自定）
   architecture?: "volumes" | "chapters" | "flow";
   status: StoryStatus;
@@ -54,6 +55,17 @@ export interface StoryQuestion {
   created_at: number;
 }
 
+/** 卷总纲关键节点（章纲按此逐条覆盖） */
+export interface SynopsisBeat {
+  seq: number;
+  title: string;
+  actors?: string[];
+  event: string;
+  turn?: string;
+  cost?: string;
+  chapter_hint?: number;
+}
+
 export interface Volume {
   id: string;
   story_id: string;
@@ -69,7 +81,24 @@ export interface Volume {
   chapter_word_target?: number; // 每章默认字数
   word_target?: number;         // 本卷总目标字数（用户设定）
   chapter_count?: number;       // 本卷计划章数（用户设定）
-  focus_lines?: string[];       // 本卷聚焦推进的故事线 id（多线规划）
+  synopsis_beats?: SynopsisBeat[]; // 卷总纲关键节点（AI 生成/作者确认；章纲逐条覆盖）
+}
+
+export interface ChapterValidationIssue {
+  code: "WORD_LOW" | "WORD_HIGH" | "META" | "QUOTE" | "PARA_SINGLE";
+  level: "fail" | "warn";
+  message: string;
+}
+
+export interface ChapterValidation {
+  checked_at: number;
+  content_at: number;
+  word_count: number;
+  target_words: number;
+  pass: boolean;
+  issues: ChapterValidationIssue[];
+  round: number;
+  source: "write" | "batch" | "manual" | "expand";
 }
 
 export interface Chapter {
@@ -89,6 +118,61 @@ export interface Chapter {
   locked?: boolean;         // 锁定定稿（重生成章纲时保留，作为后续规划事实边界）
   prose_summary?: string;   // 定稿归纳产出的章剧情摘要
   digested_at?: number;     // 最近定稿归纳时间
+  hook?: string;
+  value_from?: string;
+  value_to?: string;
+  turn?: string;
+  cost?: string;
+  beat_role?: string;
+  intensity?: number;
+  /** 读者主情绪（好奇/期待/紧张/不安/愤怒/心疼/爽/震撼/释然/憋屈…） */
+  reader_emotion?: string;
+  /** 读者情绪强度 1–10（与“冲突强度”intensity 区分） */
+  emotion_level?: number;
+  /** 情绪走向（如 不安→紧张→松一口气，结尾留钩） */
+  emotion_arc?: string;
+  conflict_form?: string;
+  /** 章纲（卷纲 + 章概要 → 章纲 + 事件表） */
+  plan?: ChapterPlan;
+  /** 体量体检结果（可选） */
+  validation?: ChapterValidation;
+}
+
+export interface ChapterPlanEvent {
+  what: string;
+  where?: string;
+  who?: string[];
+  weight: "重点" | "推进" | "过渡" | "钩子";
+  pov?: string;
+  goal?: string;
+  obstacle?: string;
+  cost?: string;
+  midpoint?: boolean;
+  props?: string[];
+  payoff?: string;
+}
+
+export interface ChapterPlanStakes {
+  personal?: string;
+  relational?: string;
+  mainline?: string;
+}
+
+export interface ChapterPlan {
+  summary: string;
+  turn?: string;
+  cost?: string;
+  hook?: string;
+  info_gap?: string;
+  stakes?: ChapterPlanStakes;
+  props?: string[];
+  pov?: string;
+  beat_ref?: string;
+  target_words?: number;
+  events: ChapterPlanEvent[];
+  generated_at?: number;
+  edited_at?: number;
+  model?: string;
 }
 
 export interface VolumeWithChapters extends Volume {
@@ -115,11 +199,95 @@ export interface PlotPoint {
   mode?: string;
   /** 本剧情点推进的故事线 id（多线规划；可 1 条或多条） */
   lines?: string[];
+  /** 所属幕（1/2/3；细纲分幕结构） */
+  act?: number;
+  /** 这一拍谁的什么诉求 */
+  goal?: string;
+  /** 谁用什么挡（人的主动施压/制度硬约束） */
+  obstacle?: string;
+  /** 这一拍谁付出了什么 */
+  cost?: string;
+  /** 强度 1–5 */
+  intensity?: number;
+  /** 章末钩子（仅最后一拍） */
+  hook?: string;
+  /** 本点兑现的读者回报（照抄策划卡） */
+  payoff?: string;
+  /** 本章中点反转是否落在本点 */
+  midpoint?: number;
+  /** 这一拍跟随的视角人物（群像多视角） */
+  pov?: string;
+  /** 本拍必须出现/被使用或改变的物件、声音 */
+  props?: string[];
+  /** 本拍最小地点锚点 */
+  where?: string;
+}
+
+/** 章节策划卡（细纲第一段调用产出） */
+export interface ChapterCard {
+  role: string;
+  goal: string;
+  stakes: { personal?: string; relational?: string; mainline?: string };
+  value: { from: string; to: string };
+  opening_hook: { type: string; text: string };
+  payoff: string[];
+  ending: { type: string; text: string };
+  opposition: string[];
+  info_mode: string;
+  midpoint: string;
+  generated_at?: number;
+  edited_at?: number;
+}
+
+/** 一场戏：成章的写作单元 */
+export interface ChapterBriefScene {
+  seq: number;
+  name: string;
+  location: string;
+  time: string;
+  cast: string[];
+  pov: string;
+  spine: string;
+  entrance: string;
+  anchors: string[];
+  emotion: string;
+  exit: string;
+  mode: "dramatize" | "summary";
+  words?: number;
+}
+
+/** 本章硬性规格/场次/出场人物/专属要求（detail-brief.json） */
+export interface ChapterBrief {
+  logline?: string;
+  pov: string;
+  tone: string;
+  word_range: { min: number; max: number };
+  /** 本章情绪任务：读者读完该留下什么感觉 + 最该被扎一下的瞬间 */
+  emotional_task?: string;
+  /** 叙事切口：从哪一刻进入、第一句给什么 */
+  entry?: string;
+  /** 场次表（2–4 场；成章按场写） */
+  scenes?: ChapterBriefScene[];
+  /** 旧分幕结构（保留兼容） */
+  acts: { name: string; target_words: number; purpose: string; scenes: string }[];
+  cast: { name: string; state: string; want?: string; style?: string }[];
+  must_include: string[];
+  forbidden: string[];
+  expansion: string;
+  ending_image?: string;
+  /** 本章强度曲线（3–8 个 1–5 的整数） */
+  intensity_curve?: number[];
+  /** 本章策划卡（价值轴/目标/赌注/回报/结尾类型/信息差/中点） */
+  card?: ChapterCard;
+  generated_at?: number;
+  edited_at?: number;
 }
 
 export interface ChapterDetail {
   chapter: Chapter | null;
   plot_points: PlotPoint[];
+  /** 本章规格（旧细纲无） */
+  brief?: ChapterBrief | null;
   detail_generated_at?: number | null; // 本章细纲最近生成时间（detail.json mtime）
 }
 
@@ -155,13 +323,15 @@ export interface Settings {
   provider: string;
   providers: Record<string, ProviderInfo>;
   temperature: number;
-  perFeature?: { planner: number; writer: number; reviewer: number; polisher: number; learner: number };
+  perFeature?: { material: number; planner: number; writer: number; polisher: number; expander: number };
   maxTokens?: Record<string, number>;
   maxTokenDefaults?: Record<string, number>;
   maxTokenMin?: Record<string, number>;
   maxTokenMax?: number;
   aiWriting?: boolean;
   workflowProvider?: Record<string, string>;
+  /** 各工作流的具体模型（空=提供方默认） */
+  workflowModel?: Record<string, string>;
   workflowEnabled?: Record<string, boolean>;
   workflowLabels?: Record<string, string>;
   modelOptions?: Record<string, string[]>;
@@ -170,6 +340,7 @@ export interface Settings {
   globalSkill?: { enabled?: boolean; content?: string };
   // "破除限制"：开启时内容最优先注入每次 AI 调用
   digestEnabled?: boolean;                 // 定稿归纳总开关（缺省开）
+  digestCreateCharacters?: boolean;        // 定稿归纳自动新建人物卡（缺省开）
   planAsk?: boolean;                       // 生成前引导问答总开关（缺省开）
   thinking?: Record<string, "auto" | "on" | "off">; // 各工作流思考模式
   thinkingModeLabels?: Record<string, string>;

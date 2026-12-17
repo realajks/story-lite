@@ -186,6 +186,46 @@ export function shelveForeshadowsOfChapter(storyId: string, chapterId: string): 
 }
 
 /**
+ * 删章级联清理（章节内容删了、相关伏笔也删）：
+ * - 删除埋设章 == 被删章的伏笔（无论有没有呼应）；
+ * - 删除其他伏笔里 replies[].chapter_id 指向被删章的呼应记录；
+ * - 被删除关联后若某伏笔的 replies 变空且它是「已收」，退回未收；若它原本就搁置则保持搁置。
+ * 返回计数（供确认框/结果提示）。
+ */
+export function cascadeDeleteForeshadowsOfChapters(
+  storyId: string,
+  chapterIds: string[]
+): { entriesRemoved: number; repliesRemoved: number } {
+  if (!chapterIds.length) return { entriesRemoved: 0, repliesRemoved: 0 };
+  const set = new Set(chapterIds);
+  const list = readAll(storyId);
+  const t = Date.now();
+  const kept: ForeshadowEntry[] = [];
+  let entriesRemoved = 0;
+  let repliesRemoved = 0;
+  for (const e of list) {
+    // 埋设章被删 → 整条伏笔删除
+    if (e.chapter_id && set.has(e.chapter_id)) {
+      entriesRemoved += 1;
+      continue;
+    }
+    // 呼应章被删 → 删对应呼应记录
+    const before = e.replies.length;
+    if (before > 0) {
+      const next = e.replies.filter((r) => !set.has(r.chapter_id));
+      if (next.length !== before) {
+        repliesRemoved += before - next.length;
+        e.replies = next;
+        e.updated_at = t;
+      }
+    }
+    kept.push(e);
+  }
+  if (entriesRemoved > 0 || repliesRemoved > 0) writeAll(storyId, kept);
+  return { entriesRemoved, repliesRemoved };
+}
+
+/**
  * 作废清理：无条件删除挂在指定章节（被重生成作废的旧章）上的伏笔。
  * 与 shelveForeshadowsOfChapter 不同：重规划语义 = 旧剧情作废，伏笔不留（含已搁置/已收的），彻底清除防孤儿。
  */

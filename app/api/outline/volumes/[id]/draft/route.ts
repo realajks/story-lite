@@ -17,7 +17,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     const body = await req.json().catch(() => ({})) as { userIntent?: string };
     const result = await withJob(
       { kind: "volume_draft", storyId: vol.story_id, volumeId: vol.id, label: `生成第 ${vol.vol_no} 卷《${vol.title || "未命名"}》草案`, workflow: "planner", model: client.model },
-      () => generateVolumeDraft(client, id, { userIntent: body.userIntent })
+      (_update, signal) => generateVolumeDraft(client, id, { userIntent: body.userIntent, signal })
     );
     return NextResponse.json({ result });
   } catch (e) {

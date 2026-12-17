@@ -4,18 +4,15 @@ import type { StoryDetail, OutlineTree } from "../types";
 import StoryInfoPanel from "../components/StoryInfoPanel";
 import OverviewPanel from "../components/OverviewPanel";
 import VolumePanel from "../components/VolumePanel";
-import DetailPanel from "../components/DetailPanel";
-import NotesPanel from "../components/NotesPanel";
 import dynamic from "next/dynamic";
 const ChapterEditor = dynamic(() => import("../components/ChapterEditor"), { ssr: false });
 import CharactersPanel from "../components/CharactersPanel";
-import ChapterNotes from "../components/ChapterNotes";
 import VolumeNotes from "../components/VolumeNotes";
-import StoryStylesPanel from "../components/StoryStylesPanel";
 import ForeshadowPanel from "../components/ForeshadowPanel";
-import MaterialsStudioPanel from "../components/MaterialsStudioPanel";
+import DesignStudioPanel from "../components/DesignStudioPanel";
 import StorylinesPanel from "../components/StorylinesPanel";
 import ChapterPage from "../components/ChapterPage";
+import ExportManuscriptDialog from "../components/ExportManuscriptDialog";
 
 const STATUS_LABEL: Record<string, string> = {
   collecting: "采集中",
@@ -29,9 +26,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 type View =
   | { kind: "info" }
-  | { kind: "notes" }
   | { kind: "characters" }
-  | { kind: "styles" }
   | { kind: "foreshadows" }
   | { kind: "storylines" }
   | { kind: "materials" }
@@ -47,6 +42,8 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
   const [error, setError] = useState("");
   const [treeHidden, setTreeHidden] = useState(() => localStorage.getItem("st-tree-hide") === "1");
   const [loading, setLoading] = useState(true);
+  /** 导出正文对话框 */
+  const [exportOpen, setExportOpen] = useState(false);
   /** 卷级折叠：volumeId → 是否收起其章节列表（默认展开；切故事重置） */
   const [volCollapsed, setVolCollapsed] = useState<Record<string, boolean>>({});
   /** 卷页/章细纲页右侧便签栏收起（持久化） */
@@ -176,7 +173,7 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
           onClick={() => setView({ kind: "materials" })}
         >
           <span className="no">📥</span>
-          <span className="t">参考资料</span>
+          <span className="t">设计稿导入</span>
         </div>
         {!isSimple && <>{storylinesItem}{foreshadowsItem}</>}
         <div
@@ -185,20 +182,6 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
         >
           <span className="no">👥</span>
           <span className="t">角色管理</span>
-        </div>
-        <div
-          className={`tree-ch ${view.kind === "styles" ? "active" : ""}`}
-          onClick={() => setView({ kind: "styles" })}
-        >
-          <span className="no">🎨</span>
-          <span className="t">文风管理</span>
-        </div>
-        <div
-          className={`tree-ch ${view.kind === "notes" ? "active" : ""}`}
-          onClick={() => setView({ kind: "notes" })}
-        >
-          <span className="no">📝</span>
-          <span className="t">灵感便签</span>
         </div>
         <div
           className={`tree-ch ${view.kind === "overview" ? "active" : ""}`}
@@ -300,10 +283,15 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
           </h2>
           <div style={{ flex: 1 }} />
           <button
+            className="btn sm primary"
+            onClick={() => setExportOpen(true)}
+            title="把整本已写正文导出为 txt / markdown（给人读、投稿用）"
+          >📖 导出正文</button>
+          <button
             className="btn sm"
             onClick={() => void exportImportApi.exportStory(storyId).catch((e) => setError((e as Error).message))}
-            title="导出此项目为 zip"
-          >导出</button>
+            title="导出此项目为 zip（备份 / 迁移用，不是成稿）"
+          >导出项目</button>
           <a
             className="btn sm"
             href={`#/story/${storyId}`}
@@ -313,11 +301,7 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
 
         {view.kind === "info" && <StoryInfoPanel detail={detail} onChanged={refreshDetail} />}
 
-        {view.kind === "notes" && <NotesPanel storyId={storyId} />}
-
         {view.kind === "characters" && <CharactersPanel storyId={storyId} story={story} />}
-
-        {view.kind === "styles" && <StoryStylesPanel storyId={storyId} />}
 
         {view.kind === "overview" && (
           <OverviewPanel
@@ -339,7 +323,7 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
         {view.kind === "storylines" && <StorylinesPanel storyId={storyId} />}
 
         {view.kind === "materials" && (
-          <MaterialsStudioPanel storyId={storyId} onChanged={onChanged} />
+          <DesignStudioPanel storyId={storyId} hasStructure={(tree?.volumes?.length ?? 0) > 0} onChanged={onChanged} />
         )}
 
         {view.kind === "volume" && (
@@ -400,6 +384,14 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
           />
         )}
       </div>
+
+      {exportOpen && (
+        <ExportManuscriptDialog
+          storyId={storyId}
+          storyTitle={story.title || ""}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
     </div>
   );
 }

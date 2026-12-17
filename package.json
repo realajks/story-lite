@@ -1,6 +1,6 @@
 {
   "name": "story-lite",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "private": true,
   "description": "story-lite：AI 辅助写作系统（实验版）（规划/成文/文风审查/润色）",
   "scripts": {

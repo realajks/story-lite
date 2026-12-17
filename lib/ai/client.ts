@@ -1,4 +1,5 @@
 import { config, type ProviderName } from "../config.js";
+import { appendAILog, getLogJob, getLogStory, getLogWorkflow } from "../services/aiLog.js";
 
 export interface ProviderSetting {
   apiKey: string;
@@ -19,6 +20,54 @@ export interface ChatOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * 单次 AI 请求的用量统计（来自 OpenAI 兼容响应的 usage 字段；流式若服务端未下发则缺失）。
+ * 用于 lib/services/aiLog.ts 的 token 消耗日志（模型、吞吐量、耗时）。
+ */
+export interface AIUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  /** 推理（reasoning / thinking）token，若提供方返回 */
+  reasoningTokens?: number;
+  /** 缓存命中的输入 token，若提供方返回 */
+  cachedTokens?: number;
+}
+
+/** 最近一次成功请求的用量（调用方在 chat/chatStream/chatJSON 返回后读取） */
+let lastUsage: AIUsage | null = null;
+
+/** 最近一次成功请求的用量；未拿到 usage（无该字段）时为 null */
+export function getLastUsage(): AIUsage | null {
+  return lastUsage;
+}
+
+/** 从 OpenAI 兼容响应（或流式 chunk）的 usage 对象提取统一用量结构；无有效字段返回 null */
+export function normalizeUsage(u: unknown): AIUsage | null {
+  if (!u || typeof u !== "object") return null;
+  const o = u as Record<string, unknown>;
+  const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  const prompt = num(o.prompt_tokens ?? o.input_tokens);
+  const completion = num(o.completion_tokens ?? o.output_tokens);
+  const total = num(o.total_tokens) || prompt + completion;
+  const reasoning = num(o.reasoning_tokens) || num((o.completion_tokens_details as Record<string, unknown> | undefined)?.reasoning_tokens);
+  const cached = num(o.prompt_cache_hit_tokens) || num((o.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens);
+  if (!prompt && !completion && !total) return null;
+  return {
+    promptTokens: prompt,
+    completionTokens: completion,
+    totalTokens: total,
+    ...(reasoning ? { reasoningTokens: reasoning } : {}),
+    ...(cached ? { cachedTokens: cached } : {})
+  };
+}
+
+/**
+ * OpenCode（Go）要求请求带会话标识，否则直接 400 MissingSessionID：
+ * 每个进程用同一个 id（路由与 prompt cache 都更稳），跨重启变化无妨。
+ */
+const OPENCODE_SESSION_ID = `story-lite-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
 export type ThinkingMode = "auto" | "on" | "off";
 
 /**
@@ -33,13 +82,15 @@ const THINKING_DISABLE_UNSUPPORTED: Record<string, string[]> = {
   gemini: [],
   minimax: [],
   doubao: [],
-  openrouter: [],
+  opencode: [],
   custom: [],
   local: []
 };
 
 /** provider+model 是否支持关闭思考（unknown 端点按不支持处理：不注入、靠 UI 提示） */
 export function canDisableThinking(provider: string, model: string): boolean {
+  // OpenCode Go 走 OpenAI 兼容层：统一用 reasoning_effort 控制（none/low/high），逐个模型实测
+  if (provider === "opencode") return true;
   if (!["deepseek", "glm", "kimi"].includes(provider)) return false;
   const m = (model || "").toLowerCase();
   const blocked = THINKING_DISABLE_UNSUPPORTED[provider] ?? [];
@@ -74,6 +125,53 @@ export class AIClient {
     return this.thinking;
   }
 
+  /** 工作流标签（planner/writer/…），用于 AI 日志；由 resolveClientFor 挂载 */
+  private workflow = "";
+  setWorkflow(w: string): void {
+    this.workflow = w || "";
+  }
+
+  /** 写一条 AI 请求日志（token 用量 / 耗时 / 吞吐）；任何异常吞掉，不影响业务 */
+  private logCall(input: {
+    ok: boolean;
+    aborted?: boolean;
+    durationMs: number;
+    usage: AIUsage | null;
+    error?: string;
+  }): void {
+    const u = input.usage;
+    const tps = u && input.ok && input.durationMs > 0
+      ? Math.round((u.completionTokens / (input.durationMs / 1000)) * 10) / 10
+      : undefined;
+    appendAILog({
+      ts: Date.now(),
+      workflow: this.workflow || getLogWorkflow(),
+      provider: this.provider,
+      model: this.setting.model,
+      durationMs: input.durationMs,
+      ok: input.ok,
+      ...(input.aborted ? { aborted: true } : {}),
+      ...(u ? {
+        promptTokens: u.promptTokens,
+        completionTokens: u.completionTokens,
+        totalTokens: u.totalTokens,
+        ...(u.reasoningTokens ? { reasoningTokens: u.reasoningTokens } : {}),
+        ...(u.cachedTokens ? { cachedTokens: u.cachedTokens } : {})
+      } : {}),
+      ...(tps !== undefined ? { tps } : {}),
+      ...(input.error ? { error: input.error.slice(0, 300) } : {}),
+      ...(this.jobId ? { jobId: this.jobId } : {}),
+      ...(!this.jobId && getLogJob() ? { jobId: getLogJob() } : {}),
+      ...(getLogStory() ? { storyId: getLogStory() } : {})
+    });
+  }
+
+  /** 关联任务 id（route 层 withJob 后挂载，日志里可对上任务条） */
+  private jobId = "";
+  setJobId(id: string): void {
+    this.jobId = id || "";
+  }
+
 
   /** 注入全局 Skill：非空时前置为第一条 system 消息 */
   private withGlobal(messages: ChatMessage[]): ChatMessage[] {
@@ -100,21 +198,44 @@ export class AIClient {
 
   /** 请求头：没配 Key 就不带 Authorization（本地服务如 LM Studio/Ollama 常免 Key，空 Bearer 会被拒） */
   private headers(): Record<string, string> {
-    const h: Record<string, string> = { "Content-Type": "application/json" };
+    const h: Record<string, string> = { "Content-Type": "application/json", "User-Agent": "story-lite/0.1 (novel-writing)" };
     if (this.setting.apiKey) h.Authorization = `Bearer ${this.setting.apiKey}`;
+    // OpenCode Go 必需：缺少会话头会返回 400 MissingSessionID
+    if (this.provider === "opencode") h["x-opencode-session"] = OPENCODE_SESSION_ID;
     return h;
   }
 
-  /** 是否应注入 thinking 参数：on/off 且模型支持关闭思考（unknown/不支持一律不注入） */
+  /**
+   * 思考控制参数。
+   * - OpenCode Go：用 OpenAI 兼容的 reasoning_effort（off=none / on=high）；
+   * - DeepSeek / GLM / Kimi 官方：用 thinking:{type:"disabled"|"enabled"}。
+   * auto 不注入，跟随模型默认。
+   */
   private thinkingBody(): Record<string, unknown> | null {
     if (this.thinking === "auto") return null;
     if (this.thinking === "off" && !canDisableThinking(this.provider, this.setting.model)) return null;
+    if (this.provider === "opencode") {
+      return { reasoning_effort: this.thinking === "off" ? "none" : "high" };
+    }
     // on：开启思考——多数推理模型默认即开；若端点不认该参数，下面由 400 自动降级兜底
     return { thinking: { type: this.thinking === "off" ? "disabled" : "enabled" } };
   }
 
+  /** 400 时的降级：先去掉 thinking / 把 reasoning_effort 从 none 降到 low，再考虑全去掉 */
+  private degradeBody(b: Record<string, unknown>): Record<string, unknown> | null {
+    if (b.reasoning_effort === "none") {
+      return { ...b, reasoning_effort: "low" };
+    }
+    if (b.reasoning_effort || b.thinking) {
+      const { reasoning_effort: _e, thinking: _t, ...rest } = b;
+      return rest;
+    }
+    return null;
+  }
+
   /** 非流式对话，返回完整文本 */
   async chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<string> {
+    const startedAt = Date.now();
     const msgs = this.withGlobal(messages);
     const think = this.thinkingBody();
     const body: Record<string, unknown> = {
@@ -134,24 +255,35 @@ export class AIClient {
       });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
-        // 端点不认 thinking 参数（400）→ 去掉该参数重试一次
-        if (think && res.status === 400 && b.thinking) {
-          const { thinking: _drop, ...rest } = b;
-          const res2 = await fetch(`${this.setting.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-            method: "POST",
-            headers: this.headers(),
-            body: JSON.stringify(rest),
-            signal: opts.signal
-          });
-          if (res2.ok) return { raw: await res2.text(), resp: res2 };
-          const t2 = await res2.text().catch(() => "");
-          throw new Error(`AI 请求失败 [${this.provider} ${this.setting.model}] HTTP ${res2.status}: ${t2.slice(0, 500)}`);
+        // 端点不认思考参数（400）→ 降级重试：none→low，再去掉参数
+        if (res.status === 400) {
+          let degraded = this.degradeBody(b);
+          for (let i = 0; degraded && i < 2; i++) {
+            const res2 = await fetch(`${this.setting.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+              method: "POST",
+              headers: this.headers(),
+              body: JSON.stringify(degraded),
+              signal: opts.signal
+            });
+            if (res2.ok) return { raw: await res2.text(), resp: res2 };
+            const t2 = await res2.text().catch(() => "");
+            if (res2.status !== 400) {
+              throw new Error(`AI 请求失败 [${this.provider} ${this.setting.model}] HTTP ${res2.status}: ${t2.slice(0, 500)}`);
+            }
+            degraded = this.degradeBody(degraded);
+          }
         }
         throw new Error(`AI 请求失败 [${this.provider} ${this.setting.model}] HTTP ${res.status}: ${text.slice(0, 500)}`);
       }
       return { raw: await res.text(), resp: res };
     };
-    const { raw } = await doFetch(body);
+    let raw = "";
+    try {
+      ({ raw } = await doFetch(body));
+    } catch (e) {
+      this.logCall({ ok: false, aborted: (e as Error).name === "AbortError", durationMs: Date.now() - startedAt, usage: null, error: (e as Error).message });
+      throw e;
+    }
     let parsed: unknown = null;
     try {
       parsed = JSON.parse(raw);
@@ -159,6 +291,9 @@ export class AIClient {
       /* 空体等 */
     }
     const data = parsed as { choices?: { message?: { content?: string }; finish_reason?: string }[] } | null;
+    // 用量：OpenAI 兼容响应带 usage；没有就记 null（日志里记为「无用量」）
+    lastUsage = normalizeUsage((parsed as { usage?: unknown } | null)?.usage);
+    this.logCall({ ok: true, durationMs: Date.now() - startedAt, usage: lastUsage });
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== "string") {
       const fr = data?.choices?.[0]?.finish_reason;
@@ -179,6 +314,7 @@ export class AIClient {
     opts: ChatOptions = {},
     onReason?: (reasonDelta: string) => void
   ): Promise<string> {
+    const startedAt = Date.now();
     const msgs = this.withGlobal(messages);
     const think = this.thinkingBody();
     const base = (dropThinking: boolean): Record<string, unknown> => {
@@ -203,13 +339,25 @@ export class AIClient {
       return res;
     };
 
-    let res = await open(base(false));
+    let res: Response;
+    try {
+      res = await open(base(false));
+    } catch (e) {
+      this.logCall({ ok: false, aborted: (e as Error).name === "AbortError", durationMs: Date.now() - startedAt, usage: null, error: (e as Error).message });
+      throw e;
+    }
     if (!res.ok && think && res.status === 400) {
-      // 端点不认 thinking 参数 → 去掉重试一次
-      res = await open(base(true));
+      // 端点不认思考参数 → 降级重试：none→low，再去掉参数
+      let degraded = this.degradeBody(base(false));
+      for (let i = 0; degraded && i < 2; i++) {
+        res = await open(degraded);
+        if (res.ok) break;
+        degraded = this.degradeBody(degraded);
+      }
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");
+      this.logCall({ ok: false, durationMs: Date.now() - startedAt, usage: null, error: `HTTP ${res.status}: ${text.slice(0, 300)}` });
       throw new Error(`AI 请求失败 [${this.provider} ${this.setting.model}] HTTP ${res.status}: ${text.slice(0, 500)}`);
     }
     if (!res.body) throw new Error("AI 响应无流");
@@ -218,6 +366,7 @@ export class AIClient {
     const decoder = new TextDecoder();
     let full = "";
     let buffer = "";
+    let streamUsage: AIUsage | null = null;
 
     const parseLine = (line: string) => {
       if (!line.startsWith("data:")) return;
@@ -226,7 +375,11 @@ export class AIClient {
       try {
         const json = JSON.parse(payload) as {
           choices?: { delta?: { content?: string; reasoning_content?: string } }[];
+          usage?: unknown;
         };
+        // 流式 usage：部分提供方（OpenAI 兼容）在最后一个 chunk 带 usage（需 include_usage）
+        const u = normalizeUsage(json.usage);
+        if (u) streamUsage = u;
         const delta = json.choices?.[0]?.delta;
         if (delta?.content) {
           full += delta.content;
@@ -240,15 +393,22 @@ export class AIClient {
       }
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) parseLine(line.trim());
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) parseLine(line.trim());
+      }
+    } catch (e) {
+      this.logCall({ ok: false, aborted: (e as Error).name === "AbortError", durationMs: Date.now() - startedAt, usage: null, error: (e as Error).message });
+      throw e;
     }
     if (buffer.trim()) parseLine(buffer.trim());
+    lastUsage = streamUsage;
+    this.logCall({ ok: true, durationMs: Date.now() - startedAt, usage: lastUsage });
     return full;
   }
 
@@ -270,15 +430,23 @@ export class AIClient {
       this.chat(jsonMessages, { ...opts, temperature: opts.temperature ?? 0.3, maxTokens: budget });
 
     let budget = budgetFor;
-    let raw = await tryOnce(budget);
-    let parsed = tryExtractJSON<T>(raw);
-    if (!parsed.ok) {
-      const doubled = Math.min(budget * 2, 65536);
-      if (doubled > budget) {
-        budget = doubled;
-        raw = await tryOnce(budget);
-        parsed = tryExtractJSON<T>(raw);
+    let raw = "";
+    let parsed: { ok: true; value: T } | { ok: false };
+    try {
+      raw = await tryOnce(budget);
+      parsed = tryExtractJSON<T>(raw);
+      if (!parsed.ok) {
+        const doubled = Math.min(budget * 2, 65536);
+        if (doubled > budget) {
+          budget = doubled;
+          raw = await tryOnce(budget);
+          parsed = tryExtractJSON<T>(raw);
+        }
       }
+    } catch (e) {
+      // 中断（用户点「工作中断」）属于正常取消：把错误信息改为可读中文，向上层透传
+      if ((e as Error).name === "AbortError") throw new Error("已中断：用户取消了本次生成");
+      throw e;
     }
     if (parsed.ok) return parsed.value;
     if (!raw || !raw.trim()) {

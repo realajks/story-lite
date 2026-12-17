@@ -2,16 +2,17 @@
 
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { outlineApi, digestApi } from "../api/client";
-import type { Chapter, Story } from "../types";
-import DetailPanel from "./DetailPanel";
-import ChapterNotes from "./ChapterNotes";
+import type { Chapter, ChapterValidation, Story } from "../types";
+import ChapterDetailPanel from "./ChapterDetailPanel";
+import ChapterCheckBar from "./ChapterCheckBar";
 import { useJobs, jobBusy } from "../hooks/useJobs";
+import ChapterFormFields, { chapterFormFrom, chapterFormPayload, type ChapterFormValues } from "./ChapterFormFields";
 
 /**
  * 章节页（点左侧章名进入）：顶部章节概要；下方左右两栏可拖拽调宽——
  * 左：正文栏。点「🤖 成章」= 重写：先清空旧稿（服务端 .legacy 留档可回滚），
  *    瀑布流直接在正文栏逐字填充，完成后正文栏即新稿（可点 ✏️ 进入全屏编辑器修改）。
- * 右：细纲（DetailPanel 无概要头）+ 本章便签（可收起展开）
+ * 右：章节细纲（剧情点 ChapterDetailPanel）
  */
 export default function ChapterPage({
   story, chapter, chapterId, onEdit, onChanged
@@ -24,12 +25,13 @@ export default function ChapterPage({
 }) {
   const [content, setContent] = useState<{ user_version: string; ai_draft: string; hasUser: boolean; hasAi: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [validation, setValidation] = useState<ChapterValidation | null>(null);
+  const [validationStale, setValidationStale] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkMsg, setCheckMsg] = useState("");
   // 左右分栏：正文宽度百分比（默认 50%）
   const [leftPct, setLeftPct] = useState(50);
   const dragRef = useRef<{ startX: number; startPct: number } | null>(null);
-  // 本章便签收起（持久化）
-  const [notesHidden, setNotesHidden] = useState(() => localStorage.getItem("st-cpn-hide") === "1");
-
   // ===== 成章（流式）=====
   const [aiWriting, setAiWriting] = useState(false);
   const [digestEnabled, setDigestEnabled] = useState(true);
@@ -38,6 +40,7 @@ export default function ChapterPage({
   const [styleList, setStyleList] = useState<string[]>([]);
   const [styleSel, setStyleSel] = useState("");
   const [writing, setWriting] = useState(false);
+  const [hasDetailPoints, setHasDetailPoints] = useState(false);
   const jobs = useJobs();
   const busyChapter = jobBusy(jobs, { storyId: story.id, chapterId });
   const busyWriter = jobBusy(jobs, { storyId: story.id, chapterId, kind: "writer" });
@@ -46,7 +49,7 @@ export default function ChapterPage({
   const [genMsg, setGenMsg] = useState("");
   // 章设定编辑（单章架构下也可单独改某章）
   const [chEditOpen, setChEditOpen] = useState(false);
-  const [chForm, setChForm] = useState({ title: "", attributes: "", summary: "", word_target: 3000 });
+  const [chForm, setChForm] = useState<ChapterFormValues>(chapterFormFrom());
   const [chSaving, setChSaving] = useState(false);
   const [chMsg, setChMsg] = useState("");
   const streamAbort = useRef<AbortController | null>(null);
@@ -75,19 +78,46 @@ export default function ChapterPage({
     }, 60);
   };
 
-  useEffect(() => { localStorage.setItem("st-cpn-hide", notesHidden ? "1" : "0"); }, [notesHidden]);
-
   const load = async () => {
     setLoading(true);
     try {
-      const r = await fetch(`/api/chapters/${chapterId}/content`).then((res) => res.json()).catch(() => ({}));
-      const user = (r as { user_version?: string }).user_version ?? "";
-      const ai = (r as { ai_draft?: string }).ai_draft ?? "";
+      const r = await fetch(`/api/chapters/${chapterId}/content`).then((res) => res.json()).catch(() => ({})) as {
+        user_version?: string;
+        ai_draft?: string;
+        validation?: ChapterValidation | null;
+        validation_stale?: boolean;
+      };
+      const user = r.user_version ?? "";
+      const ai = r.ai_draft ?? "";
       setContent({ user_version: user, ai_draft: ai, hasUser: !!user, hasAi: !!ai });
-    } catch { setContent(null); } finally { setLoading(false); }
+      setValidation(r.validation ?? null);
+      setValidationStale(Boolean(r.validation_stale));
+    } catch {
+      setContent(null);
+      setValidation(null);
+      setValidationStale(false);
+    } finally { setLoading(false); }
   };
 
-  useEffect(() => { void load(); }, [chapterId]);
+  useEffect(() => { setHasDetailPoints(false); void load(); }, [chapterId]);
+
+  const runCheck = async () => {
+    if (checking) return;
+    setChecking(true);
+    setCheckMsg("");
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/validate`, { method: "POST" });
+      const d = await res.json().catch(() => ({})) as { validation?: ChapterValidation; error?: string };
+      if (!res.ok) throw new Error(d.error ?? "体检失败");
+      setValidation(d.validation ?? null);
+      setValidationStale(false);
+      await onChanged();
+    } catch (e) {
+      setCheckMsg((e as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
 
   // 载入设置（是否开放成章、模型下拉、文风下拉）
   useEffect(() => {
@@ -105,8 +135,8 @@ export default function ChapterPage({
         );
       } catch { /* ignore */ }
       try {
-        const sd = await fetch(`/api/stories/${story.id}/styles`).then((r) => r.json()).catch(() => ({}));
-        if (!cancelled) setStyleList(Array.isArray(sd.enabled ?? sd.story) ? (sd.enabled ?? sd.story) : []);
+        const sd = await fetch("/api/styles/templates").then((r) => r.json()).catch(() => ({}));
+        if (!cancelled) setStyleList(Array.isArray(sd.templates) ? sd.templates : []);
       } catch { /* ignore */ }
     })();
     return () => { cancelled = true; };
@@ -163,18 +193,27 @@ export default function ChapterPage({
   };
 
   const ch = chapter;
+  const canWrite = hasDetailPoints || Boolean(ch?.plan && ch.plan.events?.length);
   const body = content?.hasUser ? content.user_version : content?.hasAi ? content.ai_draft : "";
 
   /**
    * 🤖 成章 = 重写：正文栏有旧稿先确认 → 清空旧稿（服务端 .legacy 留档）→
    * 正文栏变空白，SSE 瀑布流直接在正文栏逐字填充 → 完成后正文栏即新稿。
    */
-  const draftWithAI = async () => {
+  const draftWithAI = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
     if (!ch || writing) return;
+    const isExpand = mode === "expand";
     const hadOld = Boolean(body);
-    if (hadOld && !window.confirm("正文栏已有旧稿。成章会先清空旧稿再全新生成（旧稿自动留档，可回滚）。确定继续？")) return;
+    if (isExpand && !hadOld) {
+      setGenMsg("本章还没有正文，不能扩写。");
+      return;
+    }
+    if (hadOld && !window.confirm(isExpand
+      ? "扩写会先清空旧稿，再按体检结果重写为完整新稿（旧稿自动留档，可回滚）。确定继续？"
+      : "正文栏已有旧稿。成章会先清空旧稿再全新生成（旧稿自动留档，可回滚）。确定继续？")) return;
     setWriting(true);
     setGenMsg("");
+    setCheckMsg("");
     if (streamDrain.current) { clearTimeout(streamDrain.current); streamDrain.current = null; }
     streamPending.current = "";
     reasonPending.current = "";
@@ -186,16 +225,20 @@ export default function ChapterPage({
     const ctrl = new AbortController();
     streamAbort.current = ctrl;
     try {
-      // 1) 清空旧稿并刷新 → 正文栏空白
-      if (hadOld) {
+      // 1) 成章：清空旧稿并刷新 → 正文栏空白；扩写由服务端读取现有稿后自行清空留档
+      if (hadOld && !isExpand) {
         await fetch(`/api/chapters/${chapterId}/content/clear`, { method: "POST" });
         await load();
       }
       // 2) 流式生成（正文栏此刻为空，瀑布流直接落位）
-      const res = await fetch(`/api/writer/chapters/${chapterId}/stream`, {
+      const res = await fetch(isExpand
+        ? `/api/writer/chapters/${chapterId}/expand/stream`
+        : `/api/writer/chapters/${chapterId}/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction: "", provider: modelOverride || undefined, style: styleSel || undefined }),
+        body: JSON.stringify(isExpand
+          ? { provider: modelOverride || undefined, style: styleSel || undefined }
+          : { instruction: "", provider: modelOverride || undefined, style: styleSel || undefined, pipeline }),
         signal: ctrl.signal
       });
       if (!res.ok || !res.body) {
@@ -262,13 +305,22 @@ export default function ChapterPage({
       // 3) 服务端已把新稿落库：刷新正文栏显示
       await load();
       const modelDesc = modelOverride ? (providerList.find((p) => p.name === modelOverride)?.label ?? modelOverride) : "按设置（默认）";
-      setGenMsg(`已由 ${modelDesc} · 文风「${styleSel || "默认文风"}」全新成章${hadOld ? "（旧稿已清空留档）" : ""}。点 ✏️ 全屏编辑可继续修改。`);
+      setGenMsg(isExpand
+        ? `已按体检扩写为完整新稿${hadOld ? "（旧稿已清空留档）" : ""}。点 ✏️ 全屏编辑可继续修改。`
+        : `已由 ${modelDesc} · 写作要求「${styleSel || "默认写作要求"}」${pipeline === "plan" ? "按细纲剧情点" : ""}全新成章${hadOld ? "（旧稿已清空留档）" : ""}。点 ✏️ 全屏编辑可继续修改。`);
       // 定稿归纳自动执行（总开关开启时；失败静默不阻断成章结果）
       try { if (digestEnabled) await digestApi.run(chapterId); } catch { /* 归纳失败不提示（可在编辑器手动再试） */ }
       await onChanged();
     } catch (e) {
-      if ((e as Error).name === "AbortError" || ctrl.signal.aborted) {
-        setGenMsg(hadOld ? "已停止生成：旧稿已清空留档，正文栏为空。可再次成章或手动写作。" : "已停止生成（未写入）。");
+      const aborted = (e as Error).name === "AbortError" || ctrl.signal.aborted;
+      // 扩写由服务端清空旧稿：无论中断/失败都重新读一次，避免界面显示过期的正文/体检
+      if (isExpand) {
+        try { await load(); } catch { /* ignore */ }
+      }
+      if (aborted) {
+        setGenMsg(isExpand
+          ? "已停止扩写（如服务端已开始，旧稿已留档；正文以当前保存为准）。"
+          : hadOld ? "已停止生成：旧稿已清空留档，正文栏为空。可再次成章或手动写作。" : "已停止生成（未写入）。");
       } else {
         setGenMsg((e as Error).message);
       }
@@ -287,12 +339,7 @@ export default function ChapterPage({
   const openChEdit = () => {
     if (!ch) return;
     setChMsg("");
-    setChForm({
-      title: ch.title ?? "",
-      attributes: Array.isArray(ch.attributes) ? ch.attributes.join("、") : "",
-      summary: ch.summary ?? "",
-      word_target: ch.word_target ?? 3000
-    });
+    setChForm(chapterFormFrom(ch));
     setChEditOpen(true);
   };
 
@@ -301,16 +348,30 @@ export default function ChapterPage({
     setChSaving(true);
     setChMsg("");
     try {
+      const parsed = chapterFormPayload(chForm);
       const payload = {
-        title: chForm.title.trim() || ch.title,
-        attributes: chForm.attributes.split(/[、,，]/).map((x) => x.trim()).filter(Boolean),
-        summary: chForm.summary,
-        word_target: Math.max(100, Number(chForm.word_target) || 3000)
+        title: parsed.title.trim() || ch.title,
+        attributes: parsed.attributes,
+        summary: parsed.summary,
+        word_target: parsed.word_target || 3000,
+        reader_emotion: parsed.reader_emotion,
+        emotion_level: parsed.emotion_level,
+        emotion_arc: parsed.emotion_arc,
+        beat_role: parsed.beat_role,
+        intensity: parsed.intensity,
+        value_from: parsed.value_from,
+        value_to: parsed.value_to,
+        turn: parsed.turn,
+        cost: parsed.cost,
+        conflict_form: parsed.conflict_form,
+        hook: parsed.hook
       };
       const res = await outlineApi.updateChapter(chapterId, payload);
       if (!res?.chapter) throw new Error("保存失败");
       setChEditOpen(false);
       await onChanged();
+      // 目标字数可能变了：重新读正文与体检（content GET 会算 validation_stale）
+      await load();
     } catch (e) {
       setChMsg((e as Error).message);
     } finally {
@@ -328,15 +389,21 @@ export default function ChapterPage({
             {ch?.status === "confirmed" ? "已确认" : "草稿"}
           </span>
           {ch?.locked && (
-            <span className="badge confirmed" title="🔒 已锁定定稿：重生成章纲时保留本章，后续卷/章纲以已写内容为准续推">🔒 定稿</span>
+            <span className="badge confirmed" title="🔒 已锁定定稿：重生成章目时保留本章，后续规划以已写内容为准续推">🔒 定稿</span>
           )}
           <span style={{ flex: 1 }} />
-          <button className="btn sm" onClick={openChEdit} title="修改本章设定：章名/属性标签/概要/目标字数">⚙️ 章设定</button>
+          <button className="btn sm" onClick={openChEdit} title="修改本章设定：章名/属性标签/概要/目标字数/读者情绪/情绪强度/情绪走向">⚙️ 章设定</button>
           <button className="btn sm primary" onClick={onEdit} title="进入全屏编辑器写正文">✏️ 编辑正文</button>
         </div>
         <div style={{ fontSize: 12, color: "var(--text-dim)", marginBottom: 6 }}>
           章节属性：{ch?.attributes?.length ? ch.attributes.map((a) => <span key={a} className="tag">{a}</span>) : "（未标注）"}
         </div>
+        {(ch?.reader_emotion || ch?.emotion_level || ch?.emotion_arc) && (
+          <div style={{ fontSize: 12, color: "var(--text-dim)", marginBottom: 6 }}>
+            📈 读者情绪：{ch?.reader_emotion || "未定"}{ch?.emotion_level ? `（${ch.emotion_level}/10）` : ""}
+            {ch?.emotion_arc ? ` · ${ch.emotion_arc}` : ""}
+          </div>
+        )}
         <div>{ch?.summary || "（无章级概括）"}</div>
       </div>
 
@@ -367,16 +434,17 @@ export default function ChapterPage({
                     {providerList.map((p) => <option key={p.name} value={p.name}>{p.label}</option>)}
                   </select>
                 </label>
-                <label className="ed-model-pick" title="本章使用的文风（故事级模板）；选择会自动记住">
-                  <span>文风</span>
+                <label className="ed-model-pick" title="本章使用的写作要求（总库模板）；选择会自动记住">
+                  <span>写作要求</span>
                   <select className="ed-input" style={{ minWidth: 120, padding: "4px 8px" }} value={styleSel}
                     onChange={(e) => setStylePersist(e.target.value)}>
-                    <option value="">默认文风</option>
-                    {styleList.filter((x) => x !== "默认文风").map((x) => <option key={x} value={x}>{x}</option>)}
+                    <option value="">默认写作要求</option>
+                    {styleList.filter((x) => x !== "默认写作要求").map((x) => <option key={x} value={x}>{x}</option>)}
                   </select>
                 </label>
-                <button className="btn sm primary" disabled={writing || busyWriter || busyChapter || !ch} title={busyWriter || busyChapter ? "有 AI 任务正在进行中，请等待完成" : "清空旧稿后按右栏细纲全新写作，正文栏实时逐字显示"}
-                  onClick={() => void draftWithAI()}>
+                <button className="btn sm primary" disabled={writing || busyWriter || busyChapter || !canWrite}
+                  title={busyWriter || busyChapter ? "有 AI 任务正在进行中，请等待完成" : hasDetailPoints ? "按「章节细纲剧情点」全新写作" : canWrite ? "按旧章纲/事件成章（兼容；可在右侧生成剧情点细纲）" : "先生成章节细纲，再成章"}
+                  onClick={() => void draftWithAI("plan")}>
                   {writing || busyWriter ? "写作中…" : "🤖 成章"}
                 </button>
                 {writing && (
@@ -384,6 +452,24 @@ export default function ChapterPage({
                 )}
                 {genMsg && <span style={{ fontSize: 12, color: "var(--text-dim)" }}>{genMsg}</span>}
               </div>
+            )}
+
+            {!loading && !writing && (content?.hasUser || content?.hasAi || validation) && (
+              <ChapterCheckBar
+                validation={validation}
+                stale={validationStale}
+                checking={checking}
+                canCheck={Boolean(content?.hasUser || content?.hasAi)}
+                targetWords={ch?.word_target}
+                onCheck={() => void runCheck()}
+                showExpand={Boolean(
+                  aiWriting && canWrite && validation && !validationStale &&
+                  validation.issues.some((i) => i.code === "WORD_LOW")
+                )}
+                expandDisabled={writing || busyChapter || busyWriter}
+                onExpand={() => void draftWithAI("plan", "expand")}
+                message={checkMsg}
+              />
             )}
 
             {/* 正文栏：成章时 = 瀑布流逐字填充；平时 = 现有正文 / 空态 */}
@@ -422,7 +508,7 @@ export default function ChapterPage({
                 ) :
                   body ? <div dangerouslySetInnerHTML={{ __html: body }} /> :
                     <div className="empty" style={{ padding: "30px 0" }}>
-                      本章还没有正文。点上方「🤖 成章」让 AI 对照右栏细纲现写，或点击这里进入编辑器手动写作 / 在「资料起稿」导入已写正文。
+                      本章还没有正文。点上方「🤖 成章」让 AI 对照右栏章节细纲现写，或点击这里进入编辑器手动写作 / 在「资料起稿」导入已写正文。
                     </div>}
             </div>
           </div>
@@ -431,43 +517,21 @@ export default function ChapterPage({
         <div className="chapter-page-divider" onMouseDown={onDividerDown} title="拖动调整左右宽度" />
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <DetailPanel story={story} chapter={chapter} chapterId={chapterId} showSummaryCard={false} />
-            {notesHidden ? (
-              <button className="btn sm" style={{ alignSelf: "flex-start" }} title="展开本章便签" onClick={() => setNotesHidden(false)}>
-                📌 展开章便签
-              </button>
-            ) : (
-              <div className="card">
-                <ChapterNotes storyId={story.id} chapterId={chapterId} label={`第${ch?.chapter_no ?? "?"}章${ch?.title ? " " + ch.title : ""}`} rail onHide={() => setNotesHidden(true)} />
-              </div>
-            )}
-          </div>
+          <ChapterDetailPanel story={story} chapter={chapter} chapterId={chapterId} onPointsChange={setHasDetailPoints} />
         </div>
       </div>
 
       {/* 章设定编辑 */}
       {chEditOpen && (
         <div className="modal-mask">
-          <div className="sticker-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+          <div className="sticker-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 680 }}>
             <div className="sticker-modal-head">⚙️ 章设定 · 第 {ch?.chapter_no ?? "?"} 章{ch?.title ? `《${ch.title}》` : ""}</div>
             {chMsg && <div className="notice error" style={{ marginBottom: 8, fontSize: 12 }}>{chMsg}</div>}
-            <label className="field">
-              <span className="label">章名</span>
-              <input className="ed-input" value={chForm.title} onChange={(e) => setChForm({ ...chForm, title: e.target.value })} />
-            </label>
-            <label className="field">
-              <span className="label">属性标签（顿号分隔，可多个：开端、铺垫、高潮…）</span>
-              <input className="ed-input" value={chForm.attributes} onChange={(e) => setChForm({ ...chForm, attributes: e.target.value })} placeholder="如：开端、重逢、冲突" />
-            </label>
-            <label className="field">
-              <span className="label">本章剧情概要（AI 据此生成细纲）</span>
-              <textarea className="ed-input" rows={4} value={chForm.summary} onChange={(e) => setChForm({ ...chForm, summary: e.target.value })} />
-            </label>
-            <label className="field">
-              <span className="label">目标字数</span>
-              <input type="number" min={100} step={100} className="ed-input" value={chForm.word_target} onChange={(e) => setChForm({ ...chForm, word_target: Number(e.target.value) })} />
-            </label>
+            <ChapterFormFields
+              value={chForm}
+              onChange={(patch) => setChForm((f) => ({ ...f, ...patch }))}
+              chapterId={chapterId}
+            />
             <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
               <button className="btn sm" onClick={() => setChEditOpen(false)}>关闭</button>
               <button className="btn sm primary" disabled={chSaving} onClick={() => void saveChEdit()}>

@@ -9,7 +9,7 @@ import { dataRoot } from "../services/storage.js";
  * 与故事模板（genres）不同：题材模板按题材自动命中；方法论套是用户显式选择的"细纲规划风格"。
  */
 
-export const DEFAULT_METHOD = "细纲通用模版";
+export const DEFAULT_METHOD = "默认细纲模版";
 
 const SEED_DIR = path.resolve(process.cwd(), "seeds/detail-methods");
 
@@ -36,11 +36,12 @@ function sanitizeName(name: string): string {
 
 export function listMethods(): string[] {
   ensureMethods();
-  return fs
+  const names = fs
     .readdirSync(methodsDir())
     .filter((f) => f.endsWith(".md"))
-    .map((f) => f.replace(/\.md$/, ""))
-    .sort();
+    .map((f) => f.replace(/\.md$/, ""));
+  const rest = names.filter((n) => n !== DEFAULT_METHOD).sort();
+  return names.includes(DEFAULT_METHOD) ? [DEFAULT_METHOD, ...rest] : rest;
 }
 
 export function getMethodContent(name: string): string {
@@ -69,7 +70,7 @@ export function createMethod(name: string, baseName?: string): string {
 export function deleteMethod(name: string): void {
   ensureMethods();
   const n = sanitizeName(name);
-  if (n === DEFAULT_METHOD) throw new Error("「细纲通用模版」为内置默认方法论，不能删除");
+  if (n === DEFAULT_METHOD) throw new Error("「默认细纲模版」为内置默认方法论，不能删除");
   const f = path.join(methodsDir(), `${n}.md`);
   if (fs.existsSync(f)) fs.unlinkSync(f);
 }

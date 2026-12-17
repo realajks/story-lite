@@ -2,14 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getChapterContent, saveChapterContent } from "@/lib/services/content";
 import { getChapter } from "@/lib/services/outline";
+import { validationStale } from "@/lib/services/chapterCheck";
 
 type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(_req: NextRequest, { params }: Ctx) {
   const { id } = await params;
-  if (!getChapter(id)) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
+  const ch = getChapter(id);
+  if (!ch) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
   const data = getChapterContent(id) ?? { content: "", updated_at: 0, word_count: 0 };
-  return NextResponse.json(data);
+  const validation = ch.validation ?? null;
+  return NextResponse.json({
+    ...data,
+    validation,
+    validation_stale: validation ? validationStale(ch, data.updated_at) : false
+  });
 }
 
 export async function PUT(req: NextRequest, { params }: Ctx) {

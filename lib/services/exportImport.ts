@@ -42,10 +42,9 @@ function buildZip(entries: { folder: string; files: { name: string; content: Buf
 /**
  * 导出 / 导入 服务。
  *
- * 压缩包与数据卷布局一致（v0.1 存储改造：故事目录整体打包，含卷/章子目录与 styles/）：
+ * 压缩包与数据卷布局一致（故事目录整体打包，含卷/章子目录）：
  *   stories/<项目文件夹>/story.json
  *   stories/<项目文件夹>/characters.json / notes.json / questions.json
- *   stories/<项目文件夹>/styles/…
  *   stories/<项目文件夹>/卷1/volume.json
  *   stories/<项目文件夹>/卷1/第1章/{chapter,detail,content,review}.json
  *

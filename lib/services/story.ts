@@ -5,7 +5,7 @@ import {
   listStoryDirs, sanitizeFolderName, ensureDir, withWriteLock
 } from "./storage.js";
 import { uid, now } from "../db/index.js";
-import { DEFAULT_STYLE, ensureStoryStyles } from "../review/styles.js";
+import { DEFAULT_STYLE } from "../review/styles.js";
 import { isLegacyLayout, migrateStoryLayout } from "./migrate.js";
 
 export type LengthType = "short" | "medium" | "long";
@@ -70,16 +70,14 @@ export interface StoryInput {
   story_notes?: string; // 设定与红线（作者定下的规矩/重要事实/碎片想法，AI 最高优先级参考）
   default_style?: string; // 默认文风模板名
   story_template?: string; // 故事模板（大纲/细纲结构指导；空=按题材自动命中）
-  detail_method?: string;  // 细纲方法论套名（故事默认；空=内置默认「细纲通用模版」）
+  detail_method?: string;  // 细纲方法论套名（故事默认；空=内置默认「默认细纲模版」）
   planned_volumes?: number; // 计划分卷数（volumes 架构：生成大纲时严格按此分卷；空=AI 按体量自定）
-  style_off?: string[];   // 故事级停用的文风模板名（副本保留，只是不参与/不显示）
   status?: StoryStatus;
   extra?: Record<string, unknown>;
 }
 
 export interface Story extends StoryInput {
   id: string;
-  style_off: string[];
   folder: string; // 项目文件夹名（中文可）
   status: StoryStatus;
   architecture: StoryArchitecture;
@@ -119,7 +117,6 @@ function loadFromDir(dir: string): Story | null {
     story_template: meta.story_template ?? "",
     detail_method: meta.detail_method ?? "",
     planned_volumes: typeof meta.planned_volumes === "number" && meta.planned_volumes > 0 ? meta.planned_volumes : undefined,
-    style_off: Array.isArray(meta.style_off) ? meta.style_off : [],
     status: (meta.status as StoryStatus) ?? "collecting",
     architecture: (meta.architecture as StoryArchitecture) ?? "volumes",
     extra: meta.extra ?? {},
@@ -177,7 +174,6 @@ export async function createStory(input: StoryInput): Promise<Story> {
     story_template: input.story_template ?? "",
     detail_method: input.detail_method ?? "",
     planned_volumes: typeof input.planned_volumes === "number" && input.planned_volumes > 0 ? input.planned_volumes : undefined,
-    style_off: input.style_off ?? [],
     status: "collecting",
     architecture: input.architecture ?? defaultArchitecture(input.target_words, input.length_type),
     extra: input.extra ?? {},
@@ -185,7 +181,6 @@ export async function createStory(input: StoryInput): Promise<Story> {
     updated_at: t
   };
   await withWriteLock(() => saveStory(story));
-  ensureStoryStyles(id); // 建故事即把总库模板整份复制到故事级
   return story;
 }
 

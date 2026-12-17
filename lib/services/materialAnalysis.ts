@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { storyDir, writeJSON, readJSON, ensureDir } from "./storage.js";
 import { listMaterials, getMaterialText, findChapterMarkers, parseTitleLocation, type MaterialFile } from "./materials.js";
-import { resolveClientFor } from "./settings.js";
+import { getFeatureMaxTokens, getFeatureTemperature, resolveClientFor } from "./settings.js";
 import { localUnitPrompt, globalAnalysisPrompt } from "../prompts/material.js";
 import type { AIClient } from "../ai/client.js";
 
@@ -154,7 +154,9 @@ async function runLocal(
   client: AIClient,
   unit: RawUnit,
   no: number,
-  light: boolean
+  light: boolean,
+  temperature: number,
+  maxTokens: number
 ): Promise<{ ok: boolean; unit?: AnalysisUnit; error?: string }> {
   let summary = "";
   const points: UnitPlotPoint[] = [];
@@ -171,7 +173,7 @@ async function runLocal(
           { role: "system", content: "你是小说内容分析器。严格按用户指令只输出 JSON。" },
           { role: "user", content: localUnitPrompt({ chapterNo: no, title: unit.title, chunkText: chunk, light }) }
         ],
-        { temperature: 0.3, maxTokens: 8000 }
+        { temperature, maxTokens }
       );
       summary = summary ? summary + " " + (raw.summary ?? "") : (raw.summary ?? "");
       for (const p of raw.plot_points ?? []) if (p?.summary) points.push(p);
@@ -218,7 +220,9 @@ export async function runAnalysis(storyId: string, mode: "quick" | "faithful"): 
   st.updated_at = Date.now();
   writeAnalysis(storyId, st);
 
-  const client = resolveClientFor("planner");
+  const client = resolveClientFor("material");
+  const temperature = getFeatureTemperature("material");
+  const maxTokens = getFeatureMaxTokens("material");
   const idx = listMaterials(storyId);
   const proseUnits = buildUnits(storyId);
   // 续跑：保留已有 ok 单元，重跑剩余（no 重排）
@@ -232,7 +236,7 @@ export async function runAnalysis(storyId: string, mode: "quick" | "faithful"): 
     const key = `${rawU.fileId}|${rawU.title}`;
     const cached = prevOk.get(key);
     if (cached) { units.push({ ...cached, no: i + 1 }); anyOk = true; continue; }
-    const r = await runLocal(client, rawU, i + 1, mode === "quick");
+    const r = await runLocal(client, rawU, i + 1, mode === "quick", temperature, maxTokens);
     if (r.ok && r.unit) { units.push(r.unit); anyOk = true; }
     else units.push({ no: i + 1, title: rawU.title, fileId: rawU.fileId, status: "error", summary: "", plot_points: [], foreshadow_candidates: [], characters: [], style_notes: "", error: r.error });
     st.units = units;
@@ -268,7 +272,7 @@ export async function runAnalysis(storyId: string, mode: "quick" | "faithful"): 
           light: mode === "quick"
         }) }
       ],
-      { temperature: 0.4, maxTokens: 12000 }
+      { temperature, maxTokens }
     );
     st.global = global;
     st.status = anyOk || okUnits.length > 0 ? "done" : "done";

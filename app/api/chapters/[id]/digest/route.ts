@@ -13,15 +13,15 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function POST(_req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   try {
-    if (!isWorkflowEnabled("learner")) {
-      return NextResponse.json({ error: "工作流「风格学习」未启用（定稿归纳复用该工作流的模型配置）" }, { status: 400 });
+    if (!isWorkflowEnabled("polisher")) {
+      return NextResponse.json({ error: "工作流「润色」未启用（定稿归纳复用该工作流的模型配置）" }, { status: 400 });
     }
     const ch = getChapter(id);
     if (!ch) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
     if (getSettings().digestEnabled === false) {
       return NextResponse.json({ error: "定稿归纳已关闭（AI 设置里可重新开启；关闭不影响写作与规划）" }, { status: 400 });
     }
-    const client = resolveClientFor("learner");
+    const client = resolveClientFor("polisher");
     const ready = client.ready();
     if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
     const result = await runChapterDigest(client, id);

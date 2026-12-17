@@ -48,7 +48,7 @@ export default function VolumeNotes({ storyId, volumeId, label, rail, onHide }: 
   return (
     <div className="scoped-notes" style={{ marginTop: rail ? 0 : 16 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-        <span className="ed-section-title">📌 本卷便签（章纲未定先存这里）</span>
+        <span className="ed-section-title">📌 本卷便签（章节细纲未定先存这里）</span>
         <span className="ed-stat">{notes.length ? `${notes.length} 张` : "暂无"}</span>
         <div style={{ flex: 1 }} />
         <button className="btn sm" onClick={() => setOpen((v) => !v)}>{open ? "收起" : "＋ 贴一张"}</button>

@@ -285,6 +285,47 @@ export function removeChapterStorylineEvents(storyId: string, chapterId: string)
   return n;
 }
 
+/**
+ * 删章级联清理（章节内容删了、相关故事线也清）：
+ * - 删除该章在每条线上的推进节点；
+ * - 某条线的 events 全部清空、且它的事件本来就只来自被删章（events 变空且 created 后无其他事件）时，
+ *   语义上保留线定义（故事级资产），只提示需要人工决定是否删线；如需彻底删线，用 deleteStorylineById。
+ * 返回：被删节点数、被删事件后变空的线 id（供 UI 提示「这些线已无事件，可手动删」）。
+ */
+export function cascadeDeleteStorylinesOfChapters(
+  storyId: string,
+  chapterIds: string[]
+): { eventsRemoved: number; linesNowEmpty: string[] } {
+  if (!chapterIds.length) return { eventsRemoved: 0, linesNowEmpty: [] };
+  const set = new Set(chapterIds);
+  const list = readAll(storyId);
+  let eventsRemoved = 0;
+  const linesNowEmpty: string[] = [];
+  for (const s of list) {
+    const before = s.events.length;
+    const kept = s.events.filter((e) => !set.has(e.chapter_id));
+    if (kept.length !== before) {
+      eventsRemoved += before - kept.length;
+      s.events = kept;
+      s.updated_at = Date.now();
+    }
+    if (before > 0 && kept.length === 0) linesNowEmpty.push(s.id);
+  }
+  if (eventsRemoved > 0) writeAll(storyId, list);
+  return { eventsRemoved, linesNowEmpty };
+}
+
+/** 删除一组故事线（id 列表），返回删除数量（删章后用于删「由该章首次推进」的线，目前由调用方决定） */
+export function deleteStorylinesByIds(storyId: string, ids: string[]): number {
+  if (!ids.length) return 0;
+  const set = new Set(ids);
+  const list = readAll(storyId);
+  const kept = list.filter((s) => !set.has(s.id));
+  const n = list.length - kept.length;
+  if (n > 0) writeAll(storyId, kept);
+  return n;
+}
+
 /** 批量清理（卷重规划/整树重建用；与 purgeForeshadowsOfChapters 配套） */
 export function removeChapterStorylineEventsMany(storyId: string, chapterIds: string[]): number {
   if (!chapterIds.length) return 0;

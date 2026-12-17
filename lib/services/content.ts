@@ -3,6 +3,7 @@ import path from "node:path";
 import { storyDir, writeJSON, readJSON, chapterDirById } from "./storage.js";
 import { getChapter } from "./outline.js";
 import { getPlotPoints } from "./detail.js";
+import { stripHtml } from "../review/stats.js";
 
 /**
  * 章节正文存储（M5 升级：双版本 + 剧情点分段；v0.1 存储改造后落单章文件）。
@@ -49,7 +50,8 @@ function contentFileForChapter(chapterId: string): string | null {
 }
 
 export function countWords(text: string): number {
-  return text.replace(/\s+/g, "").length;
+  // 正文字数口径：只算纯文本（去掉 HTML 标签与空白），与实际阅读字数一致
+  return stripHtml(text).replace(/\s+/g, "").length;
 }
 
 /** 旧结构归一化（{content,updated_at} → user_version） */

@@ -5,10 +5,10 @@ import { dataRoot } from "../services/storage.js";
 /**
  * 故事模板库（指导 AI 创建不同类型的故事大纲/细纲的结构与节奏）。
  * 参考 InkOS projects/genres。文件：data/genres/<题材名>.md（首行可用 # 故事模板 · X）
- * 命中规则：story.genre 文本包含模板名（子串）→ 用该模板；无命中回落到「通用」。
+ * 命中规则：story.genre 文本包含模板名（子串）→ 用该模板；无命中回落到「默认」。
  */
 
-export const DEFAULT_GENRE = "通用";
+export const DEFAULT_GENRE = "默认";
 
 const SEED_DIR = path.resolve(process.cwd(), "seeds/genres");
 
@@ -32,13 +32,18 @@ function sanitizeName(name: string): string {
   return c || DEFAULT_GENRE;
 }
 
+function defaultFirst(names: string[], defaultName: string): string[] {
+  const rest = names.filter((n) => n !== defaultName).sort();
+  return names.includes(defaultName) ? [defaultName, ...rest] : rest;
+}
+
 export function listGenres(): string[] {
   ensureGenres();
-  return fs
+  const names = fs
     .readdirSync(genresDir())
     .filter((f) => f.endsWith(".md"))
-    .map((f) => f.replace(/\.md$/, ""))
-    .sort();
+    .map((f) => f.replace(/\.md$/, ""));
+  return defaultFirst(names, DEFAULT_GENRE);
 }
 
 export function getGenreContent(name: string): string {
@@ -66,12 +71,12 @@ export function createGenre(name: string, baseName?: string): string {
 export function deleteGenre(name: string): void {
   ensureGenres();
   const n = sanitizeName(name);
-  if (n === DEFAULT_GENRE) throw new Error("通用故事模板为基础模板，不能删除");
+  if (n === DEFAULT_GENRE) throw new Error("默认故事模板为基础模板，不能删除");
   const f = path.join(genresDir(), `${n}.md`);
   if (fs.existsSync(f)) fs.unlinkSync(f);
 }
 
-/** 按故事题材取指导内容：显式选择(chosen)优先；否则题材文本包含模板名则命中（取最长），再回落通用 */
+/** 按故事题材取指导内容：显式选择(chosen)优先；否则题材文本包含模板名则命中（取最长），再回落默认 */
 export function genreGuideFor(genre: string | undefined, chosen?: string): string {
   if (chosen) {
     const c = getGenreContent(chosen);

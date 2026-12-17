@@ -26,7 +26,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     const archivedIds = vol.chapters.filter((c) => !c.locked).map((c) => c.id);
     const result = await withJob(
       { kind: "volume_regen", storyId: vol.story_id, volumeId: vol.id, label: `生成第 ${vol.vol_no} 卷《${vol.title || "未命名"}》章纲`, workflow: "planner", model: client.model },
-      () => regenerateVolumeChapters(client, id, { userIntent: body.userIntent, draft: body.draft })
+      (_update, signal) => regenerateVolumeChapters(client, id, { userIntent: body.userIntent, draft: body.draft, signal })
     );
     // AI 成功 → 旧章作废：章级便签提升/旧章伏笔删/经历清（卷级便签保留——卷仍在）
     const cleanup = cleanupForVolumeRegen(vol.story_id, archivedIds);

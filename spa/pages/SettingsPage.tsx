@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { settingsApi } from "../api/client";
+import AILogsPanel from "../components/AILogsPanel";
 import type { Settings } from "../types";
 
-const WORKFLOW_ORDER = ["planner", "writer", "reviewer", "polisher", "learner"] as const;
+const WORKFLOW_ORDER = ["material", "planner", "writer", "polisher", "expander"] as const;
 
-const TEMP_DEFAULT: Record<string, number> = { planner: 0.7, writer: 0.7, reviewer: 0.2, polisher: 0.4, learner: 0.2 };
+const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, writer: 0.7, polisher: 0.4, expander: 0.7 };
 
 // 输出上限默认/下限/标签（与后端 DEFAULT_MAX_TOKENS / MAX_TOKEN_MIN 一致；接口没返回时兜底）
-const BUDGET_DEFAULT: Record<string, number> = { planner: 16384, writer: 16000, reviewer: 12000, polisher: 16000, learner: 12000, characters: 8000, summarize: 64 };
-const BUDGET_MIN: Record<string, number> = { planner: 4096, writer: 4096, reviewer: 4096, polisher: 4096, learner: 4096, characters: 4096, summarize: 64 };
+const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, writer: 16000, polisher: 16000, expander: 32000, characters: 8000, summarize: 64 };
+const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, writer: 4096, polisher: 4096, expander: 4096, characters: 4096, summarize: 64 };
 const BUDGET_LABEL: Record<string, string> = { characters: "角色建议", summarize: "便签标题" };
 
 /** 把接口返回的数值表转成可编辑字符串表（展示默认值） */
@@ -37,6 +38,8 @@ export default function SettingsPage() {
 
   const [aiWriting, setAiWriting] = useState(false);
   const [workflowProvider, setWorkflowProvider] = useState<Record<string, string>>({});
+  /** 各工作流的具体模型（空=用该提供方默认）；同一提供方（如 OpenCode）可分别指定 */
+  const [workflowModel, setWorkflowModel] = useState<Record<string, string>>({});
   const [perFeature, setPerFeature] = useState<Record<string, number>>({ ...TEMP_DEFAULT });
   const [maxTokens, setMaxTokens] = useState<Record<string, string>>({});
   const [savingWf, setSavingWf] = useState(false);
@@ -44,6 +47,7 @@ export default function SettingsPage() {
   // 生成前引导问答总开关（默认开 = 现状弹窗问答）
   const [planAsk, setPlanAsk] = useState(true);
   const [digestEnabled, setDigestEnabled] = useState(true);
+  const [digestCreateCharacters, setDigestCreateCharacters] = useState(true);
   // 各工作流模型思考模式（缺省 auto = 跟随模型默认）
   const [thinking, setThinking] = useState<Record<string, "auto" | "on" | "off">>({});
 
@@ -80,7 +84,6 @@ export default function SettingsPage() {
   const [skillMsg, setSkillMsg] = useState("");
 
   useEffect(() => { localStorage.setItem("st-set-left", leftHidden ? "1" : "0"); }, [leftHidden]);
-  useEffect(() => { void refreshTemplates(); void refreshGenres(); void refreshMethods(); }, []);
   useEffect(() => { localStorage.setItem("st-set-right", rightHidden ? "1" : "0"); }, [rightHidden]);
 
   useEffect(() => {
@@ -88,10 +91,12 @@ export default function SettingsPage() {
       setSettings(s);
       setAiWriting(s.aiWriting === true);
       setWorkflowProvider(s.workflowProvider ?? {});
+      setWorkflowModel(s.workflowModel ?? {});
       setPerFeature({ ...TEMP_DEFAULT, ...(s.perFeature ?? {}) });
       setMaxTokens(budgetToStr(s.maxTokens ?? { ...BUDGET_DEFAULT }));
       setPlanAsk(s.planAsk !== false);
       setDigestEnabled(s.digestEnabled !== false);
+      setDigestCreateCharacters(s.digestCreateCharacters !== false);
       setThinking({ ...(s.thinking ?? {}) });
       setSelected(s.provider);
       const info = s.providers[s.provider];
@@ -111,8 +116,10 @@ export default function SettingsPage() {
 
   // local/custom 是「URL 型」提供方：本地服务免 Key，配好 Base URL 即可用
   const isUrlProvider = (name: string) => name === "local" || name === "custom";
+  /** 可从 Base URL 的 /models 拉取模型清单的提供方（本地服务与 OpenCode 的模型接口都是 OpenAI 兼容） */
+  const canFetchModels = (name: string) => name === "local" || name === "custom" || name === "opencode";
 
-  /** 从当前表单里的 Base URL 拉取可用模型列表（local 提供方） */
+  /** 从当前表单里的 Base URL 拉取可用模型列表（local / custom / OpenCode） */
   const fetchLocalModels = async () => {
     const baseUrl = form.baseUrl.trim();
     if (!baseUrl) {
@@ -123,8 +130,12 @@ export default function SettingsPage() {
     setMsgModel(null);
     try {
       const r = await settingsApi.listModels({ baseUrl, apiKey: form.apiKey.trim() || undefined });
-      setFetchedModels(r.models);
-      setMsgModel({ kind: "success", text: `拉取到 ${r.models.length} 个模型：${r.models.join("、")}` });
+      // OpenCode 的模型接口同时返回 embedding / decision 模型：下拉里只留对话模型
+      const list = selected === "opencode"
+        ? r.models.filter((m) => !/embedding|decision|^jev-/i.test(m))
+        : r.models;
+      setFetchedModels(list);
+      setMsgModel({ kind: "success", text: `拉取到 ${list.length} 个模型：${list.join("、")}` });
     } catch (e) {
       setMsgModel({ kind: "error", text: (e as Error).message });
     } finally {
@@ -190,8 +201,10 @@ export default function SettingsPage() {
         aiWriting,
         planAsk,
         digestEnabled,
+        digestCreateCharacters,
         thinking,
         workflowProvider: Object.fromEntries(Object.entries(workflowProvider).filter(([, v]) => v && v !== "")),
+        workflowModel: Object.fromEntries(Object.entries(workflowModel).filter(([, v]) => v && v.trim() !== "")),
         perFeature,
         maxTokens: mt
       });
@@ -276,7 +289,7 @@ export default function SettingsPage() {
     } catch (e) { setMMsg((e as Error).message); } finally { setMBusy(false); }
   };
   const delM = async (name: string) => {
-    if (!window.confirm(`删除细纲方法论「${name}」？已引用它的故事将回落默认「细纲通用模版」。`)) return;
+    if (!window.confirm(`删除细纲方法论「${name}」？已引用它的故事将回落默认「默认细纲模版」。`)) return;
     const res = await fetch(`/api/detail-methods/${encodeURIComponent(name)}`, { method: "DELETE" });
     if (!res.ok) setMMsg((await res.json()).error ?? "删除失败"); await refreshMethods();
   };
@@ -322,7 +335,7 @@ export default function SettingsPage() {
     try {
       const res = await fetch(`/api/styles/templates/${encodeURIComponent(tplModal)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: tplContent }) });
       if (!res.ok) throw new Error((await res.json()).error ?? "保存失败");
-      setTplMsg("已保存（影响之后复制的故事副本）。");
+      setTplMsg("已保存（所有故事统一使用总库）。");
     } catch (e) {
       setTplMsg((e as Error).message);
     } finally {
@@ -331,7 +344,7 @@ export default function SettingsPage() {
   };
 
   const delTpl = async (name: string) => {
-    if (!window.confirm(`删除总模板「${name}」？已复制到故事的副本不受影响。`)) return;
+    if (!window.confirm(`删除写作要求「${name}」？会同时删除配对的文风润色要求。`)) return;
     const res = await fetch(`/api/styles/templates/${encodeURIComponent(name)}`, { method: "DELETE" });
     if (!res.ok) setTplMsg((await res.json()).error ?? "删除失败");
     await refreshTemplates();
@@ -391,6 +404,7 @@ export default function SettingsPage() {
 
   // 前端版「能否关闭思考」判定（与后端 lib/ai/client.ts 保持一致；unknown 端点按不支持处理）
   const canDisableThinking = (provider: string, model: string): boolean => {
+    if (provider === "opencode") return true; // 走 reasoning_effort（none/low/high），不支持的模型自动降为 low
     if (!["deepseek", "glm", "kimi"].includes(provider)) return false;
     const m = (model || "").toLowerCase();
     const blocked: string[] = provider === "glm" ? ["glm-5.3"] : provider === "kimi" ? ["k2.7-code"] : [];
@@ -407,7 +421,10 @@ export default function SettingsPage() {
     const budgetVal = maxTokens[wf] ?? String(budgetDef);
     // 该卡当前生效的提供方 + 模型（判断能否关思考）
     const effProvider = workflowProvider[wf] || settings.provider;
-    const effModel = settings.providers[effProvider]?.model ?? "";
+    const providerDefaultModel = settings.providers[effProvider]?.model ?? "";
+    const wfModel = workflowModel[wf] ?? "";
+    const effModel = wfModel || providerDefaultModel;
+    const modelPresets = settings.modelOptions?.[effProvider] ?? [];
     const capable = canDisableThinking(effProvider, effModel);
     const think = thinking[wf] ?? "auto";
     return (
@@ -420,17 +437,35 @@ export default function SettingsPage() {
               setPerFeature((p) => ({ ...p, [wf]: tempDefault }));
               setMaxTokens((p) => ({ ...p, [wf]: String(budgetDef) }));
               setThinking((p) => ({ ...p, [wf]: "auto" }));
+              setWorkflowModel((p) => { const n = { ...p }; delete n[wf]; return n; });
             }}>↩ 默认</button>
-          <button className="btn sm" onClick={() => void openSkill(wf)}>✏️ 编辑 Skill</button>
         </div>
         <div className="wf-row">
           <span className="wf-label">模型</span>
-          <select className="ed-input" value={workflowProvider[wf] ?? ""} onChange={(e) => setWorkflowProvider((p) => ({ ...p, [wf]: e.target.value }))}>
+          <select className="ed-input" value={workflowProvider[wf] ?? ""} onChange={(e) => {
+            const nextProvider = e.target.value;
+            setWorkflowProvider((p) => ({ ...p, [wf]: nextProvider }));
+            // 换提供方后清掉旧模型，避免把 A 家的模型名带到 B 家
+            setWorkflowModel((p) => { const n = { ...p }; delete n[wf]; return n; });
+          }}>
             <option value="">跟随全局（{globalLabel}）</option>
             {configured.map((n) => <option key={n} value={n}>{settings.labels[n] ?? n}</option>)}
           </select>
         </div>
-        <div className="wf-row" title={capable ? undefined : "当前模型固定思考、不支持关闭（如 glm-5.3-flash）；关闭思考项已禁用"}>
+        <div className="wf-row" title="留空 = 用该提供方的默认模型。同一提供方（如 OpenCode）可给每个工作流分别指定模型。">
+          <span className="wf-label">具体模型</span>
+          <input
+            className="ed-input"
+            list={`wf-models-${wf}`}
+            value={wfModel}
+            placeholder={`默认：${providerDefaultModel || "（提供方设定）"}`}
+            onChange={(e) => setWorkflowModel((p) => ({ ...p, [wf]: e.target.value }))}
+          />
+          <datalist id={`wf-models-${wf}`}>
+            {modelPresets.map((m) => <option key={m} value={m} />)}
+          </datalist>
+        </div>
+        <div className="wf-row" title={capable ? "关闭思考：DeepSeek/GLM/Kimi 用 thinking 参数；OpenCode 用 reasoning_effort=none，不支持完全关闭的模型自动降为 low" : "当前模型固定思考、不支持关闭（如 glm-5.3-flash）；关闭思考项已禁用"}>
           <span className="wf-label">模型思考</span>
           <select className="ed-input" value={think}
             onChange={(e) => setThinking((p) => ({ ...p, [wf]: e.target.value as "auto" | "on" | "off" }))}
@@ -492,7 +527,7 @@ export default function SettingsPage() {
     <div className="content">
       <h2 style={{ fontSize: 18, marginBottom: 4 }}>AI 设置</h2>
       <div className="card-sub" style={{ marginBottom: 12, fontSize: 12 }}>
-        左栏配各家 API（Key 存本机）；右栏编排各工作流用什么模型 / 温度 / 输出上限 / 自定义 Skill（不用就不点对应功能按钮即可）。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
+        左栏配各家 API（Key 存本机）；右栏编排 5 个工作流（资料分析 / 规划 / 成章 / 润色·定稿归纳 / 扩写）用什么模型、温度、输出上限（不用就不点对应功能按钮即可）。写作方法、写作要求、文风润色要求、故事模板和细纲方法论已移到 <a href="#/writing">写作设置</a>。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
       </div>
 
       <div className={`settings-cols${leftHidden ? " left-hide" : ""}${rightHidden ? " right-hide" : ""}`}>
@@ -545,18 +580,24 @@ export default function SettingsPage() {
                   value={form.baseUrl}
                   onChange={(e) => {
                     setForm({ ...form, baseUrl: e.target.value });
-                    if (selected === "local") setFetchedModels([]);
+                    if (canFetchModels(selected)) setFetchedModels([]);
                   }}
-                  placeholder={selected === "local" ? "http://127.0.0.1:1234/v1" : "https://…/v1"}
+                  placeholder={
+                    selected === "local"
+                      ? "http://127.0.0.1:1234/v1"
+                      : selected === "opencode"
+                        ? "https://opencode.ai/inference/go/openai/v1"
+                        : "https://…/v1"
+                  }
                 />
               </label>
-              {selected === "local" && (
-                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4, marginBottom: 6 }}>
+              {canFetchModels(selected) && (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4, marginBottom: 6, flexWrap: "wrap" }}>
                   <button type="button" className="btn sm primary" onClick={() => void fetchLocalModels()} disabled={fetchingModels || !form.baseUrl.trim()}>
                     {fetchingModels ? "拉取中…" : "🔄 拉取可用模型"}
                   </button>
                   {fetchedModels.length > 0 && <span className="badge confirmed" style={{ fontSize: 11 }}>{fetchedModels.length} 个</span>}
-                  {selected === "local" && form.baseUrl.trim() && (
+                  {form.baseUrl.trim() && (
                     <span className="card-sub" style={{ fontSize: 11, margin: 0 }}>从 {form.baseUrl.trim().replace(/\/+$/, "")}/models 读取</span>
                   )}
                 </div>
@@ -565,14 +606,20 @@ export default function SettingsPage() {
                 <span className="label">模型</span>
                 {(() => {
                   const preset = settings.modelOptions?.[selected] ?? [];
-                  const listed = selected === "local" && fetchedModels.length > 0 ? fetchedModels : preset;
+                  const listed = canFetchModels(selected) && fetchedModels.length > 0 ? fetchedModels : preset;
                   if (listed.length === 0) {
                     return (
                       <input
                         type="text"
                         value={form.model}
                         onChange={(e) => setForm({ ...form, model: e.target.value })}
-                        placeholder={selected === "local" ? "先点上方「拉取可用模型」，或直接填模型名" : "输入模型名（如 deepseek-chat）"}
+                        placeholder={
+                          selected === "local"
+                            ? "先点上方「拉取可用模型」，或直接填模型名"
+                            : selected === "opencode"
+                              ? "如 deepseek-v4.1-flash / kimi-k3 / glm-5.3"
+                              : "输入模型名（如 deepseek-chat）"
+                        }
                       />
                     );
                   }
@@ -626,6 +673,12 @@ export default function SettingsPage() {
               <span className="switch-label">📋 定稿归纳 · {digestEnabled ? "开启（成章后自动执行）" : "关闭（不自动执行、不显示按钮）"}</span>
             </label>
 
+            <label className="switch" style={{ marginBottom: 12 }} title="定稿归纳读本章正文时：新人自动建人物卡（只写正文有依据的内容，绝不改名已有角色）；关闭后只更新已有角色的经历">
+              <input type="checkbox" checked={digestCreateCharacters} onChange={(e) => setDigestCreateCharacters(e.target.checked)} />
+              <span className="track" />
+              <span className="switch-label">👤 定稿归纳自动新建人物卡 · {digestCreateCharacters ? "开启（正文里的新人自动建卡）" : "关闭（只更新已有角色经历）"}</span>
+            </label>
+
             {WORKFLOW_ORDER.map((wf) => <WorkflowCard key={wf} wf={wf} />)}
 
             <div className="card-title" style={{ margin: "14px 0 6px" }}>其他 AI 调用</div>
@@ -642,7 +695,7 @@ export default function SettingsPage() {
               <button className="btn sm" onClick={resetAllWf} title="把全部工作流的温度与输出上限（含角色建议/便签标题）调回默认值；模型与 AI 成文开关不动。仍需点保存生效">↩ 全部还原默认</button>
             </div>
             <div className="card-sub" style={{ marginTop: 8, fontSize: 12 }}>
-              编辑 Skill 即改该工作流的方法论提示词（支持 {`{{占位符}}`} 注入动态数据）；保存后即时生效，可随时恢复默认。「输出上限」= 单次请求允许模型输出的 token 数，调小可省钱、调大防截断。
+              写作方法、写作要求、文风润色要求、故事模板和细纲方法论已移到「写作设置」。这里只保留模型、温度、输出上限和 AI 工作流开关。「输出上限」= 单次请求允许模型输出的 token 数，调小可省钱、调大防截断。
             </div>
           </section>
         )}
@@ -651,150 +704,7 @@ export default function SettingsPage() {
         )}
       </div>
 
-      <div className="set-col" style={{ marginTop: 14 }}>
-        <div className="set-col-head">
-          <span>③ 故事模板库（指导不同题材的大纲/细纲结构节奏）</span>
-        </div>
-        {gMsg && <div className="notice" style={{ marginBottom: 8, fontSize: 12 }}>{gMsg}</div>}
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
-          {gList.map((n) => (
-            <span key={n} className="tpl-chip">
-              🗂️ {n}
-              {n === "通用" && <span className="ed-stat">（基础）</span>}
-              <button className="chip-act" onClick={() => void openG(n)}>✏️ 编辑</button>
-              {n !== "通用" && <button className="chip-act danger" onClick={() => void delG(n)}>🗑 删除</button>}
-            </span>
-          ))}
-        </div>
-        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-          <input className="ed-input" style={{ width: 150 }} placeholder="模板名（如 都市/仙侠/恐怖）" value={gNewName} onChange={(e) => setGNewName(e.target.value)} />
-          <select className="ed-input" style={{ width: 150 }} value={gNewBase} onChange={(e) => setGNewBase(e.target.value)}>
-            <option value="">以「通用」为底</option>
-            {gList.map((n) => <option key={n} value={n}>以「{n}」为底</option>)}
-          </select>
-          <button className="btn sm primary" onClick={() => void createGenreT()}>新建模板</button>
-          <span className="ed-stat">题材文字包含模板名即自动用于该故事大纲；无命中用「通用」。</span>
-        </div>
-      </div>
-
-      <div className="set-col" style={{ marginTop: 14 }}>
-        <div className="set-col-head">
-          <span>📋 细纲方法论库（一套 = 完整细纲规划方法论；故事信息选默认，生成单章时可临时换）</span>
-        </div>
-        {mMsg && <div className="notice" style={{ marginBottom: 8, fontSize: 12 }}>{mMsg}</div>}
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
-          {mList.map((n) => (
-            <span key={n} className="tpl-chip">
-              📋 {n}
-              {n === "细纲通用模版" && <span className="ed-stat">（内置默认）</span>}
-              <button className="chip-act" onClick={() => void openM(n)}>✏️ 编辑</button>
-              {n !== "细纲通用模版" && <button className="chip-act danger" onClick={() => void delM(n)}>🗑 删除</button>}
-            </span>
-          ))}
-        </div>
-        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-          <input className="ed-input" style={{ width: 150 }} placeholder="套名（如 快节奏爽文式）" value={mNewName} onChange={(e) => setMNewName(e.target.value)} />
-          <select className="ed-input" style={{ width: 150 }} value={mNewBase} onChange={(e) => setMNewBase(e.target.value)}>
-            <option value="">以「细纲通用模版」为底</option>
-            {mList.map((n) => <option key={n} value={n}>以「{n}」为底</option>)}
-          </select>
-          <button className="btn sm primary" onClick={() => void createMethodT()}>新建一套</button>
-          <span className="ed-stat">内容自包含（章内共性 + 10 型章型法则）；新建时可复制现有套为底再改。</span>
-        </div>
-      </div>
-
-      <div className="set-col" style={{ marginTop: 14 }}>
-        <div className="set-col-head">
-          <span>④ 文风库（总模板 · 不直接参与写作，复制给故事用）</span>
-        </div>
-        {tplMsg && <div className="notice" style={{ marginBottom: 8, fontSize: 12 }}>{tplMsg}</div>}
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
-          {tplList.map((n) => (
-            <span key={n} className="tpl-chip">
-              📄 {n}
-              {n === "默认文风" && <span className="ed-stat">（基础）</span>}
-              <button className="chip-act" onClick={() => void openTpl(n)} title="编辑模板内容">✏️ 编辑</button>
-              {n !== "默认文风" && (
-                <button className="chip-act danger" onClick={() => void delTpl(n)} title="删除模板（已复制到故事的副本不受影响）">🗑 删除</button>
-              )}
-            </span>
-          ))}
-        </div>
-        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-          <input className="ed-input" style={{ width: 160 }} placeholder="新模板名（如 爽文/女频）" value={tplNewName} onChange={(e) => setTplNewName(e.target.value)} />
-          <select className="ed-input" style={{ width: 150 }} value={tplNewBase} onChange={(e) => setTplNewBase(e.target.value)}>
-            <option value="">以默认文风为底</option>
-            {tplList.map((n) => <option key={n} value={n}>以「{n}」为底</option>)}
-          </select>
-          <button className="btn sm primary" onClick={() => void createTpl()}>新建模板</button>
-          <span className="ed-stat">故事建好后会自动复制全部模板；老故事缺的在「故事文风」里补。</span>
-        </div>
-      </div>
-
-      {gModal && (
-        <div className="modal-mask">
-          <div className="sticker-modal skill-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="sticker-modal-head">🗂️ 编辑故事模板 · {gModal}</div>
-            {gMsg && <div className="notice" style={{ marginBottom: 6, fontSize: 12 }}>{gMsg}</div>}
-            <textarea className="ed-input" rows={16} value={gContent} onChange={(e) => setGContent(e.target.value)}
-              style={{ width: "100%", boxSizing: "border-box", resize: "vertical", fontFamily: "var(--mono)", fontSize: 12, lineHeight: 1.6 }} />
-            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              <button className="btn sm primary" disabled={gBusy} onClick={() => void saveG()}>{gBusy ? "保存中…" : "保存（即时生效）"}</button>
-              <button className="btn sm" onClick={() => setGModal(null)}>关闭</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {mModal && (
-        <div className="modal-mask">
-          <div className="sticker-modal skill-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="sticker-modal-head">📋 编辑细纲方法论 · {mModal}</div>
-            {mMsg && <div className="notice" style={{ marginBottom: 6, fontSize: 12 }}>{mMsg}</div>}
-            <textarea className="ed-input" rows={16} value={mContent} onChange={(e) => setMContent(e.target.value)}
-              style={{ width: "100%", boxSizing: "border-box", resize: "vertical", fontFamily: "var(--mono)", fontSize: 12, lineHeight: 1.6 }} />
-            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              <button className="btn sm primary" disabled={mBusy} onClick={() => void saveM()}>{mBusy ? "保存中…" : "保存（即时生效）"}</button>
-              <button className="btn sm" onClick={() => setMModal(null)}>关闭</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tplModal && (
-        <div className="modal-mask">
-          <div className="sticker-modal skill-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="sticker-modal-head">📚 编辑总模板 · {tplModal}</div>
-            <div className="card-sub" style={{ fontSize: 12, marginBottom: 6 }}>
-              建议结构：# 作者语言习惯（随题材可不同）→ # 细纲类型写法（按 10 个细纲标签：开端/铺垫/推进/过渡/冲突/转折/高潮/反转/决战/收尾 各配写法）→ # 风格规则（原内容）。写正文时会整段注入。
-            </div>
-            {tplMsg && <div className="notice" style={{ marginBottom: 6, fontSize: 12 }}>{tplMsg}</div>}
-            <textarea className="ed-input" rows={16} value={tplContent} onChange={(e) => setTplContent(e.target.value)}
-              style={{ width: "100%", boxSizing: "border-box", resize: "vertical", fontFamily: "var(--mono)", fontSize: 12, lineHeight: 1.6 }} />
-            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              <button className="btn sm primary" disabled={tplBusy} onClick={() => void saveTpl()}>保存</button>
-              <button className="btn sm" onClick={() => setTplModal(null)}>关闭</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {skillName && (
-        <div className="modal-mask">
-          <div className="sticker-modal skill-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="sticker-modal-head">📜 编辑 Skill · {settings.workflowLabels?.[skillName] ?? skillName}</div>
-            {skillMsg && <div className="notice" style={{ marginBottom: 6, fontSize: 12 }}>{skillMsg}</div>}
-            <textarea className="ed-input" rows={16} value={skillContent} onChange={(e) => setSkillContent(e.target.value)}
-              style={{ width: "100%", boxSizing: "border-box", resize: "vertical", fontFamily: "var(--mono)", fontSize: 12, lineHeight: 1.6 }} />
-            <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center" }}>
-              <button className="btn sm primary" disabled={skillBusy} onClick={() => void saveSkill()}>{skillBusy ? "保存中…" : "保存（即时生效）"}</button>
-              <button className="btn sm" onClick={() => void resetSkill()} disabled={skillBusy}>恢复默认</button>
-              <div style={{ flex: 1 }} />
-              <button className="btn sm" onClick={() => setSkillName(null)}>关闭</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <AILogsPanel />
 
       {/* ⚡ 破除限制 · 编辑全局注入内容 */}
       {gsEditOpen && (

@@ -129,7 +129,7 @@ export default function StorylineMini({
         await storylineApi.add(storyId, payloadNew());
         setMsg(volumeNo === undefined
           ? "已新建（贯穿全书，自动带到每一卷）。规划到某卷时若想让它收束，到该卷总纲页点「本卷收束」。"
-          : `已新建本卷故事线（第 ${volumeNo} 卷起${form.volToMode === "here" ? "，本卷收束" : form.volToMode === "custom" ? `，到第 ${form.volTo} 卷` : "，延伸到最后"}）。生成章纲时会按线推演。`);
+          : `已新建本卷故事线（第 ${volumeNo} 卷起${form.volToMode === "here" ? "，本卷收束" : form.volToMode === "custom" ? `，到第 ${form.volTo} 卷` : "，延伸到最后"}）。生成章节细纲时会按线推演。`);
       }
       setAdding(false); setEditingId(null);
       await load();
@@ -145,8 +145,9 @@ export default function StorylineMini({
     const to = willEndHere ? volumeNo : null;
     try {
       await storylineApi.patch(s.id, { vol_to: to });
+      if (editingId === s.id) { setEditingId(null); setAdding(false); }
       setMsg(willEndHere
-        ? `「${s.name}」已设为在第 ${volumeNo} 卷收束——之后卷章纲不再要求推进它（要反悔点「延伸到最后」）。`
+        ? `「${s.name}」已设为在第 ${volumeNo} 卷收束——之后章节细纲不再要求推进它（要反悔点「延伸到最后」）。`
         : `「${s.name}」已改回延伸到最后（跨卷继续推进）。`);
       await load();
     } catch (e) {
@@ -276,7 +277,7 @@ export default function StorylineMini({
         <div className="card-sub" style={{ marginBottom: 8 }}>
           {volumeNo === undefined
             ? "还没有故事线。新建一条（贯穿全书，自动带到每一卷）；它在哪里收束，由各卷总纲页在规划时决定。"
-            : "本卷还没有活跃的故事线——生成章纲时不会有多线要求。"}
+            : "本卷还没有活跃的故事线——生成章节细纲时不会有多线要求。"}
         </div>
       )}
 
@@ -291,7 +292,7 @@ export default function StorylineMini({
             {volumeNo !== undefined && (
               <>
                 {s.vol_to === null || s.vol_to === undefined || (s.vol_to as number) > volumeNo ? (
-                  <button className="btn sm ghost" title="规划到本卷时决定：这条线到第 X 卷结束后不再推进（之后卷章纲不再要求它）" onClick={() => void setEndHere(s)}>
+                  <button className="btn sm ghost" title="规划到本卷时决定：这条线到第 X 卷结束后不再推进（之后章节细纲不再要求它）" onClick={() => void setEndHere(s)}>
                     🛑 本卷收束
                   </button>
                 ) : (
@@ -318,7 +319,7 @@ export default function StorylineMini({
           )}
           {volumeNo !== undefined && (s.vol_to === volumeNo) && (
             <div className="card-sub" style={{ marginTop: 4, color: "var(--text-dim)" }}>
-              本卷推进到卷末即收束——生成后续卷章纲时不再要求推进它。
+              本卷推进到卷末即收束——生成后续章节细纲时不再要求推进它。
             </div>
           )}
         </div>

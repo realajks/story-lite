@@ -3,7 +3,7 @@ import { AIClient, type ProviderSetting } from "../ai/client.js";
 import { configFile, writeJSON, readJSON } from "./storage.js";
 
 export const PROVIDER_NAMES: ProviderName[] = [
-  "deepseek", "gemini", "kimi", "glm", "minimax", "doubao", "openrouter", "custom", "local"
+  "deepseek", "gemini", "kimi", "glm", "minimax", "doubao", "opencode", "custom", "local"
 ];
 
 export const PROVIDER_LABELS: Record<ProviderName, string> = {
@@ -13,34 +13,34 @@ export const PROVIDER_LABELS: Record<ProviderName, string> = {
   glm: "GLM (智谱)",
   minimax: "MiniMax",
   doubao: "豆包 (火山方舟)",
-  openrouter: "OpenRouter",
+  opencode: "OpenCode（Go 订阅）",
   custom: "自定义 (OpenAI 兼容)",
   local: "本地 AI（自动发现模型）"
 };
 
 /** 功能环节（温度/输出上限统一按工作流名做键，避免 detect/polish 与 UI 键错位的历史 bug） */
-export type FeatureName = "planner" | "writer" | "reviewer" | "polisher" | "learner";
+export type FeatureName = "material" | "planner" | "writer" | "polisher" | "expander";
 
 /** 工作流（每个工作流可指定不同大模型提供方） */
-export type WorkflowName = "planner" | "writer" | "reviewer" | "polisher" | "learner";
+export type WorkflowName = "material" | "planner" | "writer" | "polisher" | "expander";
 
-export const WORKFLOW_NAMES: WorkflowName[] = ["planner", "writer", "reviewer", "polisher", "learner"];
+export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "writer", "polisher", "expander"];
 
 export const WORKFLOW_LABELS: Record<WorkflowName, string> = {
-  planner: "规划（大纲/细纲/提问）",
-  writer: "成章（AI 写作）",
-  reviewer: "文风审查",
-  polisher: "润色",
-  learner: "风格学习"
+  material: "资料分析",
+  planner: "规划",
+  writer: "成章",
+  polisher: "润色 / 定稿归纳",
+  expander: "扩写"
 };
 
 /** 各功能环节默认温度（InkOS 经验：执行型低温保确定性，创作型高温） */
 export const DEFAULT_PER_FEATURE: Record<FeatureName, number> = {
+  material: 0.3,
   planner: 0.7,
   writer: 0.7,
-  reviewer: 0.2,
   polisher: 0.4,
-  learner: 0.2
+  expander: 0.7
 };
 
 // ===== 思考模式（模型思考开关）=====
@@ -57,26 +57,26 @@ export const THINKING_MODE_LABELS: Record<ThinkingMode, string> = {
 export type BudgetKey = WorkflowName | "characters" | "summarize";
 
 export const BUDGET_KEYS: BudgetKey[] = [
-  "planner", "writer", "reviewer", "polisher", "learner", "characters", "summarize"
+  "material", "planner", "writer", "polisher", "expander", "characters", "summarize"
 ];
 
 export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
+  material: 12000,  // 资料分层分析（逐块 JSON + 全局整合）
   planner: 16384,   // 大纲/细纲/提问/卷重生成
   writer: 32000,    // 成章（整章 + 推理；推理模型思维也占额度）
-  reviewer: 12000,  // 文风审查（逐段判定）
   polisher: 16000,  // 润色
-  learner: 12000,   // 风格学习
+  expander: 32000,  // 定向扩写（整章 + 推理）
   characters: 8000, // 角色建议（AI 出 4-10 个角色）
   summarize: 64     // 便签标题（本就只要一句话）
 };
 
 /** 下限保护：低于下限自动夹紧（避免推理未完成 → 空输出）；便签标题是小调用，保持灵活 */
 export const MAX_TOKEN_MIN: Record<BudgetKey, number> = {
+  material: 4096,
   planner: 4096,
   writer: 4096,
-  reviewer: 4096,
   polisher: 4096,
-  learner: 4096,
+  expander: 4096,
   characters: 4096,
   summarize: 64
 };
@@ -85,7 +85,6 @@ export const MAX_TOKEN_MAX = 65536;
 
 /** 老配置里的温度键（历史 bug：UI 一直存 reviewer/polisher，代码却读 detect/polish）→ 新键 */
 const LEGACY_FEATURE_KEY: Record<string, FeatureName> = {
-  detect: "reviewer",
   polish: "polisher"
 };
 
@@ -97,6 +96,8 @@ interface StoredSettings {
   maxTokens?: Partial<Record<BudgetKey, number>>;
   aiWriting?: boolean;   // AI 成文开关（默认关，延续"用户自己写正文"工作流）
   workflowProvider?: Partial<Record<WorkflowName, string>>; // 各工作流指定提供方（缺省=全局默认）
+  /** 各工作流指定具体模型（缺省=该提供方的默认模型）；用于同一提供方（如 OpenCode）按工作流用不同模型 */
+  workflowModel?: Partial<Record<WorkflowName, string>>;
   workflowEnabled?: Partial<Record<WorkflowName, boolean>>; // 各工作流参与开关（缺省 true）
   planAsk?: boolean;     // 生成前引导问答总开关（默认开 = 现状弹窗问答）
   thinking?: Partial<Record<WorkflowName, ThinkingMode>>;    // 各工作流模型思考模式（缺省 auto）
@@ -104,6 +105,8 @@ interface StoredSettings {
   globalSkill?: { enabled?: boolean; content?: string };
   /** 定稿归纳（📋）：成章后自动执行 + 编辑器显示按钮。关闭=完全回到无此功能（数据保留，可再开）。默认开 */
   digestEnabled?: boolean;
+  /** 定稿归纳时根据正文自动新建人物卡（默认开）；关闭=只更新已有角色的经历，不新建 */
+  digestCreateCharacters?: boolean;
 }
 
 export function getSettings(): StoredSettings {
@@ -141,6 +144,17 @@ function clampBudget(key: BudgetKey, v: number): number {
   return Math.min(Math.max(Math.round(v), min), MAX_TOKEN_MAX);
 }
 
+/** 工作流模型映射归一化：只留已知工作流 + 非空字符串 */
+function normalizeWorkflowModel(raw: Partial<Record<WorkflowName, string>> | undefined): Partial<Record<WorkflowName, string>> | undefined {
+  if (!raw) return undefined;
+  const out: Partial<Record<WorkflowName, string>> = {};
+  for (const w of WORKFLOW_NAMES) {
+    const v = raw[w];
+    if (typeof v === "string" && v.trim()) out[w] = v.trim();
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function saveSettings(patch: StoredSettings): StoredSettings {
   const current = getSettings();
   const perFeature = normalizeFeatureMap(current.perFeature as Record<string, unknown>);
@@ -164,6 +178,8 @@ export function saveSettings(patch: StoredSettings): StoredSettings {
     aiWriting: patch.aiWriting ?? current.aiWriting,
     // 整体替换：缺省键 = 清除该工作流的指定（回落全局默认）
     workflowProvider: patch.workflowProvider ?? current.workflowProvider,
+    // 同提供方下的按工作流模型：整体替换；空串视为清除
+    workflowModel: normalizeWorkflowModel(patch.workflowModel ?? current.workflowModel),
     workflowEnabled: patch.workflowEnabled ?? current.workflowEnabled,
     // 生成前问答总开关（缺省开）
     planAsk: patch.planAsk ?? current.planAsk ?? true,
@@ -178,7 +194,8 @@ export function saveSettings(patch: StoredSettings): StoredSettings {
     },
     // 字段级合并：只改开关不会清空内容，只改内容不动开关
     globalSkill: { ...(current.globalSkill ?? {}), ...(patch.globalSkill ?? {}) },
-    digestEnabled: patch.digestEnabled ?? current.digestEnabled
+    digestEnabled: patch.digestEnabled ?? current.digestEnabled,
+    digestCreateCharacters: patch.digestCreateCharacters ?? current.digestCreateCharacters
   };
   writeJSON(configFile, merged);
   return merged;
@@ -194,9 +211,12 @@ export function resolveClientFor(workflow: WorkflowName, override?: string): AIC
     return client;
   }
   const s = getSettings();
-  const provider = s.workflowProvider?.[workflow];
-  const client = provider ? resolveClient(provider) : resolveClient();
+  const rawProvider = s.workflowProvider?.[workflow];
+  const provider = rawProvider && PROVIDER_NAMES.includes(rawProvider as ProviderName) ? rawProvider : undefined;
+  const model = s.workflowModel?.[workflow];
+  const client = resolveClient(provider, model);
   client.setThinking(mode);
+  client.setWorkflow(workflow);
   return client;
 }
 
@@ -238,18 +258,23 @@ export function getThinkingMode(workflow: WorkflowName): ThinkingMode {
 }
 
 /** 按用户配置构建 AI 客户端；未配置的项回落环境变量 */
-export function resolveClient(providerOverride?: string): AIClient {
+export function resolveClient(providerOverride?: string, modelOverride?: string): AIClient {
   const s = getSettings();
-  const provider = (providerOverride ?? s.provider ?? config.defaultProvider) as ProviderName;
+  // 已删除的提供方（如旧的 openrouter）残留在配置里时回落到默认，避免解析到不存在的端点
+  const wanted = (providerOverride ?? s.provider ?? config.defaultProvider) as string;
+  const provider = (PROVIDER_NAMES.includes(wanted as ProviderName) ? wanted : config.defaultProvider) as ProviderName;
   const base = config.providers[provider] ?? config.providers.custom;
   const userCfg = s.providers?.[provider] ?? {};
   const setting: ProviderSetting = {
     apiKey: userCfg.apiKey ?? base.apiKey,
     baseUrl: userCfg.baseUrl ?? base.baseUrl,
-    model: userCfg.model ?? base.model,
+    model: (modelOverride ?? "").trim() || userCfg.model || base.model,
     temperature: s.temperature ?? 0.8
   };
   const client = new AIClient(provider, setting);
+  if (providerOverride) {
+    // 直接按提供方解析时没有工作流上下文：交给调用方用 setWorkflow 标注
+  }
   // "破除限制"：开启且内容非空 → 每次调用最优先注入
   const gs = s.globalSkill;
   if (gs?.enabled && gs.content?.trim()) client.setGlobalSkill(gs.content);
@@ -259,7 +284,8 @@ export function resolveClient(providerOverride?: string): AIClient {
 /** 返回给前端的配置（API Key 打码，避免回显明文） */
 export function settingsForClient(): Record<string, unknown> {
   const s = getSettings();
-  const provider = (s.provider ?? config.defaultProvider) as ProviderName;
+  const wanted = (s.provider ?? config.defaultProvider) as string;
+  const provider = (PROVIDER_NAMES.includes(wanted as ProviderName) ? wanted : config.defaultProvider) as ProviderName;
   const masked: Record<string, Record<string, unknown>> = {};
   for (const name of PROVIDER_NAMES) {
     const base = config.providers[name];
@@ -285,24 +311,27 @@ export function settingsForClient(): Record<string, unknown> {
     providers: masked,
     temperature: s.temperature ?? 0.8,
     perFeature: {
+      material: featMap.material ?? DEFAULT_PER_FEATURE.material,
       planner: featMap.planner ?? DEFAULT_PER_FEATURE.planner,
       writer: featMap.writer ?? DEFAULT_PER_FEATURE.writer,
-      reviewer: featMap.reviewer ?? DEFAULT_PER_FEATURE.reviewer,
       polisher: featMap.polisher ?? DEFAULT_PER_FEATURE.polisher,
-      learner: featMap.learner ?? DEFAULT_PER_FEATURE.learner
+      expander: featMap.expander ?? DEFAULT_PER_FEATURE.expander
     },
     maxTokens,
     maxTokenDefaults: { ...DEFAULT_MAX_TOKENS },
     maxTokenMin: { ...MAX_TOKEN_MIN },
     maxTokenMax: MAX_TOKEN_MAX,
     aiWriting: s.aiWriting === true,
-    workflowProvider: s.workflowProvider ?? {},
+    workflowProvider: Object.fromEntries(
+      Object.entries(s.workflowProvider ?? {}).filter(([, v]) => PROVIDER_NAMES.includes(v as ProviderName))
+    ),
+    workflowModel: normalizeWorkflowModel(s.workflowModel) ?? {},
     workflowEnabled: {
+      material: s.workflowEnabled?.material !== false,
       planner: s.workflowEnabled?.planner !== false,
       writer: s.workflowEnabled?.writer !== false,
-      reviewer: s.workflowEnabled?.reviewer !== false,
       polisher: s.workflowEnabled?.polisher !== false,
-      learner: s.workflowEnabled?.learner !== false
+      expander: s.workflowEnabled?.expander !== false
     },
     // 生成前引导问答总开关（缺省开）
     planAsk: s.planAsk !== false,
@@ -320,7 +349,8 @@ export function settingsForClient(): Record<string, unknown> {
       enabled: s.globalSkill?.enabled === true,
       content: s.globalSkill?.content ?? ""
     },
-    digestEnabled: s.digestEnabled !== false
+    digestEnabled: s.digestEnabled !== false,
+    digestCreateCharacters: s.digestCreateCharacters !== false
   };
 }
 

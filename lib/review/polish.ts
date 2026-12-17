@@ -1,7 +1,7 @@
 import { getChapterContent } from "../services/content.js";
 import { getChapter } from "../services/outline.js";
 import { getStory } from "../services/story.js";
-import { readActiveRules } from "./styles.js";
+import { readActivePolishRules, readActiveRules } from "./styles.js";
 import { getFeatureTemperature, getFeatureMaxTokens } from "../services/settings.js";
 import { polisherPrompt } from "../prompts/reviewer.js";
 import type { AIClient } from "../ai/client.js";
@@ -17,7 +17,8 @@ export async function polishChapter(
   client: AIClient,
   chapterId: string,
   instruction: string,
-  style?: string
+  style?: string,
+  signal?: AbortSignal
 ): Promise<PolishResult> {
   const ch = getChapter(chapterId);
   if (!ch) throw new Error("章节不存在");
@@ -28,13 +29,19 @@ export async function polishChapter(
   const original = (view?.user_version || view?.ai_draft || "") ?? "";
   if (!original.trim()) throw new Error("本章还没有正文");
 
-  const rules = readActiveRules(ch.story_id, style, 12000);
+  // 润色统一读取总库：写作要求（保持作者语感/叙事口径）+ 对应文风润色要求（文字质量）。
+  const storyRules = readActiveRules(style, 12000);
+  const polishRules = readActivePolishRules(style, 12000);
+  const rules = [
+    storyRules ? `【写作要求（故事相关）】\n${storyRules}` : "",
+    polishRules ? `【文风润色要求（文字质量）】\n${polishRules}` : ""
+  ].filter(Boolean).join("\n\n");
   const result = await client.chatJSON<{ polished?: string; note?: string }>(
     [
       { role: "system", content: "你是一位小说润色师。" },
       { role: "user", content: polisherPrompt(original, instruction, rules, story.genre ?? "") }
     ],
-    { temperature: getFeatureTemperature("polisher"), maxTokens: getFeatureMaxTokens("polisher") }
+    { temperature: getFeatureTemperature("polisher"), maxTokens: getFeatureMaxTokens("polisher"), signal }
   );
 
   return {

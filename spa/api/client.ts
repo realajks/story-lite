@@ -1,5 +1,5 @@
 import type {
-  AnalysisState, Chapter, ChapterDetail, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyline, StorylineList, Volume
+  AnalysisState, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, ChapterValidation, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyline, StorylineList, SynopsisBeat, Volume
 } from "../types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -53,6 +53,20 @@ export const storyApi = {
     })
 };
 
+/** 删章级联清理的计数（单章/批量删除共用） */
+export interface ChapterCascadeResult {
+  notesMoved: number;
+  foreshadowsRemoved: number;
+  foreshadowRepliesRemoved: number;
+  storylineEventsRemoved: number;
+  characterEventsRemoved: number;
+  pendingRemoved: number;
+  /** 删后已无事件的故事线 id（定义保留，可在故事线页手动删除） */
+  storylinesNowEmpty: string[];
+  /** 故事级快照目录名（在故事 archive/ 下，人工可恢复） */
+  snapshotDir?: string;
+}
+
 // ===== 大纲 =====
 
 export const outlineApi = {
@@ -62,6 +76,12 @@ export const outlineApi = {
   confirm: (storyId: string) => req<{ ok: true; tree: OutlineTree }>(`/outline/story/${storyId}/confirm`, { method: "POST" }),
   updateVolume: (id: string, patch: Partial<Volume>) =>
     req<{ volume: Volume }>(`/outline/volumes/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  /** 生成单卷详细总纲（只返回草稿，不落库） */
+  generateVolumeSynopsis: (id: string, userIntent?: string, detailLevel?: "standard" | "detailed") =>
+    req<{ result: { theme: string; synopsis: string; beats: SynopsisBeat[]; chars: number }; volume_id: string }>(
+      `/outline/volumes/${id}/synopsis`,
+      { method: "POST", body: JSON.stringify({ userIntent: userIntent ?? "", detailLevel }) }
+    ),
   regenerateVolume: (id: string, userIntent?: string) =>
     req<{ result: { vol_no: number; chapters_count: number }; tree: OutlineTree }>(
       `/outline/volumes/${id}/regenerate`,
@@ -75,21 +95,122 @@ export const outlineApi = {
   updateChapter: (id: string, patch: Partial<Chapter>) =>
     req<{ chapter: Chapter }>(`/outline/chapters/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteChapter: (id: string) =>
-    req<{ ok: true; storyId: string; notesMoved?: number; foreshadowsShelved?: number }>(`/outline/chapters/${id}`, { method: "DELETE" }),
-  addChapter: (storyId: string, input: { volumeId?: string; title: string; attributes?: string[]; summary?: string; word_target?: number; before_chapter_no?: number }) =>
+    req<ChapterCascadeResult & { ok: true; storyId: string }>(`/outline/chapters/${id}`, { method: "DELETE" }),
+  /** 批量删除章节（级联删除关联数据；有 AI 任务在跑会 409） */
+  batchDeleteChapters: (storyId: string, chapterIds: string[]) =>
+    req<ChapterCascadeResult & { ok: true; deleted: { id: string; chapter_no: number; title: string }[]; failed: { id: string; error: string }[]; tree: OutlineTree }>(
+      `/outline/story/${storyId}/chapters/batch-delete`,
+      { method: "POST", body: JSON.stringify({ chapterIds }) }
+    ),
+  addChapter: (storyId: string, input: { volumeId?: string; title: string; attributes?: string[]; summary?: string; word_target?: number; reader_emotion?: string; emotion_level?: number; emotion_arc?: string; beat_role?: string; intensity?: number; value_from?: string; value_to?: string; turn?: string; cost?: string; conflict_form?: string; hook?: string; before_chapter_no?: number }) =>
     req<{ chapter: Chapter; tree: OutlineTree }>(`/outline/story/${storyId}/chapters`, { method: "POST", body: JSON.stringify(input) }),
   addVolume: (storyId: string, input?: { title?: string }) =>
     req<{ volume: Volume; tree: OutlineTree }>(`/outline/story/${storyId}/volumes`, { method: "POST", body: JSON.stringify(input ?? {}) })
+};
+
+// ===== 章设定 AI 分析（剧情概要 → 属性标签/读者情绪/情绪强度/情绪走向 + 章级结构）=====
+
+export interface ChapterAnalyzeSuggestion {
+  attributes?: string[];
+  reader_emotion?: string;
+  emotion_level?: number;
+  emotion_arc?: string;
+  beat_role?: string;
+  intensity?: number;
+  value_from?: string;
+  value_to?: string;
+  turn?: string;
+  cost?: string;
+  conflict_form?: string;
+  hook?: string;
+  lines?: string[];
+  reason?: string;
+}
+
+export const chapterAnalyzeApi = {
+  run: (chapterId: string, userIntent?: string) =>
+    req<{ suggestion: ChapterAnalyzeSuggestion; warnings: string[] }>(`/chapters/${chapterId}/analyze`, {
+      method: "POST",
+      body: JSON.stringify({ userIntent: userIntent ?? "" })
+    })
+};
+
+// ===== 章级体量体检 =====
+
+export const chapterCheckApi = {
+  run: (chapterId: string) =>
+    req<{ validation: ChapterValidation }>(`/chapters/${chapterId}/validate`, { method: "POST" })
+};
+
+// ===== 章纲实验管线（卷纲 → 章纲 + 事件表）=====
+
+export const chapterPlanApi = {
+  generateVolume: (volumeId: string, userIntent?: string) =>
+    req<{ result: { saved: { chapter_no: number; events: number; summary: string }[]; missing: number[]; warnings: string[] } }>(
+      `/plan/volumes/${volumeId}/generate`,
+      { method: "POST", body: JSON.stringify({ userIntent: userIntent ?? "" }) }
+    ),
+  generateChapter: (chapterId: string, userIntent?: string) =>
+    req<{ result: { plan: ChapterPlan; warnings: string[] } }>(
+      `/plan/chapters/${chapterId}/generate`,
+      { method: "POST", body: JSON.stringify({ userIntent: userIntent ?? "" }) }
+    ),
+  get: (chapterId: string) =>
+    req<{ plan: ChapterPlan | null; warnings: string[] }>(`/plan/chapters/${chapterId}`),
+  save: (chapterId: string, plan: ChapterPlan) =>
+    req<{ plan: ChapterPlan; warnings: string[] }>(`/plan/chapters/${chapterId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ plan })
+    }),
+  mergeCard: (chapterId: string) =>
+    req<{ result: { plan: ChapterPlan; summary: { stakes: boolean; chapterProps: string[]; eventProps: number; payoffs: number; midpoint: boolean }; warnings: string[] } }>(
+      `/plan/chapters/${chapterId}/merge-card`,
+      { method: "POST" }
+    )
+};
+
+// ===== 剧情点细纲 AI 分析（情节概述 → 本拍其他字段，纯建议）=====
+
+export interface PlotPointAnalyzeSuggestion {
+  function?: string;
+  goal?: string;
+  obstacle?: string;
+  cost?: string;
+  intensity?: number;
+  pov?: string;
+  where?: string;
+  props?: string[];
+  midpoint?: boolean;
+  crosses_chapter?: boolean;
+  hook?: string;
+  payoff?: string;
+  foreshadow?: boolean;
+  foreshadow_note?: string;
+  resolves_foreshadow?: string[];
+  lines?: string[];
+  word_estimate?: number;
+  reason?: string;
+}
+
+export const plotPointAnalyzeApi = {
+  run: (plotPointId: string, userIntent?: string) =>
+    req<{ suggestion: PlotPointAnalyzeSuggestion; warnings: string[] }>(`/detail/plot-points/${plotPointId}/analyze`, {
+      method: "POST",
+      body: JSON.stringify({ userIntent: userIntent ?? "" })
+    })
 };
 
 // ===== 细纲 =====
 
 export const detailApi = {
   get: (chapterId: string) => req<ChapterDetail>(`/detail/chapters/${chapterId}`),
-  generate: (chapterId: string, userIntent?: string, detailMethod?: string) =>
-    req<{ result: unknown; detail: ChapterDetail }>(`/detail/chapters/${chapterId}/generate`, { method: "POST", body: JSON.stringify({ userIntent: userIntent ?? "", detailMethod: detailMethod ?? "" }) }),
+  generate: (chapterId: string, userIntent?: string, detailMethod?: string, opts?: { cardOnly?: boolean; regenerateCard?: boolean }) =>
+    req<{ result: unknown; detail: ChapterDetail }>(`/detail/chapters/${chapterId}/generate`, { method: "POST", body: JSON.stringify({ userIntent: userIntent ?? "", detailMethod: detailMethod ?? "", cardOnly: opts?.cardOnly === true, regenerateCard: opts?.regenerateCard === true }) }),
   confirm: (chapterId: string) =>
     req<{ ok: true; detail: ChapterDetail }>(`/detail/chapters/${chapterId}/confirm`, { method: "POST" }),
+  /** 手动保存本章规格（无 AI） */
+  updateBrief: (chapterId: string, brief: Partial<ChapterBrief>) =>
+    req<{ brief: ChapterBrief; detail: ChapterDetail }>(`/detail/chapters/${chapterId}/brief`, { method: "PATCH", body: JSON.stringify(brief) }),
   updatePlotPoint: (
     id: string,
     patch: Partial<PlotPoint> & {
@@ -126,14 +247,16 @@ export const settingsApi = {
     provider?: string;
     providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string }>;
     temperature?: number;
-    perFeature?: { planner?: number; writer?: number; reviewer?: number; polisher?: number; learner?: number };
+    perFeature?: { material?: number; planner?: number; writer?: number; polisher?: number; expander?: number };
     maxTokens?: Record<string, number>;
     aiWriting?: boolean;
     workflowProvider?: Record<string, string>;
+    workflowModel?: Record<string, string>;
     workflowEnabled?: Record<string, boolean>;
     planAsk?: boolean;
     thinking?: Record<string, "auto" | "on" | "off">;
     digestEnabled?: boolean;
+    digestCreateCharacters?: boolean;
     globalSkill?: { enabled?: boolean; content?: string };
   }) => req<Settings>("/settings", { method: "PUT", body: JSON.stringify(patch) }),
   test: (provider: string) => req<{ ok: boolean; message: string }>(`/settings/test/${provider}`, { method: "POST" }),
@@ -222,6 +345,24 @@ export const exportImportApi = {
   }
 };
 
+/** 正文导出（成稿整本，供阅读/投稿；与 zip 备份不同） */
+export const manuscriptApi = {
+  stats: (storyId: string) =>
+    req<{ title: string; totalChapters: number; written: number; locked: number; words: number }>(
+      `/export-import/export/manuscript/${storyId}?stats=1`
+    ),
+  async download(storyId: string, scope: "written" | "locked", format: "txt" | "md"): Promise<void> {
+    const res = await fetch(
+      `/api/export-import/export/manuscript/${storyId}?scope=${scope}&format=${format}`
+    );
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error ?? `导出失败 HTTP ${res.status}`);
+    }
+    await downloadBlob(res, "正文");
+  }
+};
+
 async function downloadBlob(res: Response, prefix: string): Promise<void> {
   const blob = await res.blob();
   const disposition = res.headers.get("Content-Disposition") ?? "";
@@ -294,6 +435,11 @@ export const storylineApi = {
 export interface DigestResult {
   chapter_summary: string;
   characters_updated: number;
+  characters_created?: number;
+  created_names?: string[];
+  suspects?: { name: string; maybe_same_as: string }[];
+  /** 只出现一次/戏份极少、已建卡但建议确认是否保留的新人物名 */
+  minor_characters?: string[];
   unknown_names: string[];
   lines_updated: number;
   candidates: { id: string; chapter_id: string; hint: string }[];
@@ -334,8 +480,62 @@ export interface JobInfo {
   workflow: string;
   model: string;
   startedAt: number;
+  /** 已被用户请求中断（任务收尾前） */
+  aborting?: boolean;
+  /** 批量任务进度（当前章/总章数） */
+  progress?: { current: number; total: number; chapterNo?: number; chapterTitle?: string };
 }
 
 export const jobsApi = {
-  list: () => req<{ jobs: JobInfo[]; now: number }>("/jobs")
+  list: () => req<{ jobs: JobInfo[]; now: number }>("/jobs"),
+  /** 中断一个正在运行的任务（AI 推理立刻取消） */
+  abort: (id: string) => req<{ ok: boolean; job?: JobInfo }>(`/jobs/${encodeURIComponent(id)}/abort`, { method: "POST" })
+};
+
+// ===== AI 请求日志（token 消耗统计）=====
+
+export interface AILogRecord {
+  ts: number;
+  workflow: string;
+  jobId?: string;
+  storyId?: string;
+  provider: string;
+  model: string;
+  durationMs: number;
+  ok: boolean;
+  aborted?: boolean;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  reasoningTokens?: number;
+  cachedTokens?: number;
+  /** 输出吞吐量（tok/s） */
+  tps?: number;
+  error?: string;
+}
+
+export interface AILogSummary {
+  calls: number;
+  ok: number;
+  failed: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  totalMs: number;
+  tps: number;
+}
+
+export const aiLogsApi = {
+  list: (opts: { limit?: number; workflow?: string; storyId?: string; since?: number; until?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.limit) q.set("limit", String(opts.limit));
+    if (opts.workflow) q.set("workflow", opts.workflow);
+    if (opts.storyId) q.set("storyId", opts.storyId);
+    if (opts.since) q.set("since", String(opts.since));
+    if (opts.until) q.set("until", String(opts.until));
+    const qs = q.toString();
+    return req<{ records: AILogRecord[]; summary: AILogSummary; now: number }>(`/ai-logs${qs ? "?" + qs : ""}`);
+  }
 };
