@@ -4,6 +4,7 @@ import { getStory, listQuestions } from "@/lib/services/story";
 import { getVolumes, getVolume, getChapter } from "@/lib/services/outline";
 import { openForeshadowLines } from "@/lib/services/foreshadow";
 import { resolveClientFor, getFeatureMaxTokens } from "@/lib/services/settings";
+import { readSkill } from "@/lib/skills/skills";
 
 type Ctx = { params: Promise<{ storyId: string }> };
 type Kind = "outline" | "volume" | "detail";
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   try {
     const r = await client.chatJSON<{ question: string; type: "open" | "choice"; choices?: string[] }>(
       [
-        { role: "system", content: system },
+        { role: "system", content: `${readSkill("planner")}\n\n${system}` },
         { role: "user", content: userPrompt }
       ],
       { temperature: 0.3, maxTokens: getFeatureMaxTokens("planner") }

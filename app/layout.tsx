@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Story-Lite · AI 辅助写作",
-  description: "规划 / 成文 / 文风审查 / 润色",
+  description: "规划 / 成文 / 润色",
   icons: { icon: "/story-lite-icon.svg" },
 };
 

@@ -21,7 +21,7 @@ export async function POST(_req: NextRequest, { params }: Ctx) {
   if (!text) return NextResponse.json({ error: "本章还没有正文，先成章或写正文后再更新人物经历" }, { status: 400 });
   const chars = listCharacters(storyId);
   if (chars.length === 0) return NextResponse.json({ error: "本故事还没有角色卡，先去「角色管理」建卡" }, { status: 400 });
-  const client = resolveClientFor("learner");
+  const client = resolveClientFor("polisher");
   const ready = client.ready();
   if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
 
@@ -35,7 +35,7 @@ export async function POST(_req: NextRequest, { params }: Ctx) {
           content: `以下是某小说「第 ${ch.chapter_no} 章」的正文。请按出场人物，摘录"这个人在本章经历了什么"：每人 1–4 条，每条一句话（≤80 字），只写事实（他做了什么/遭遇/决定/与他人互动），不要抒情与评价。\n\n本故事角色卡名单（人物名必须从里面取，取不到的名字放进 unknown_names）：\n${roster}\n\n本章正文：\n${text.slice(0, 9000)}\n\n只输出 JSON：{"events":[{"name":"角色卡上的姓名","summaries":["…","…"]}],"unknown_names":["正文出现但卡上没有的名字，最多5个"]}`
         }
       ],
-      { temperature: 0.2, maxTokens: getFeatureMaxTokens("learner") }
+      { temperature: 0.2, maxTokens: getFeatureMaxTokens("polisher") }
     );
     const entries: ChapterEventEntry[] = [];
     const unknown: string[] = [];

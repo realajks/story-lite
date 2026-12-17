@@ -14,45 +14,53 @@ export async function PUT(req: NextRequest) {
     })).optional(),
     temperature: z.number().min(0).max(2).optional(),
     perFeature: z.object({
+      material: z.number().min(0).max(2).optional(),
       planner: z.number().min(0).max(2).optional(),
       writer: z.number().min(0).max(2).optional(),
-      reviewer: z.number().min(0).max(2).optional(),
       polisher: z.number().min(0).max(2).optional(),
-      learner: z.number().min(0).max(2).optional()
+      expander: z.number().min(0).max(2).optional()
     }).optional(),
     maxTokens: z.object({
+      material: z.number().min(1).max(65536).optional(),
       planner: z.number().min(1).max(65536).optional(),
       writer: z.number().min(1).max(65536).optional(),
-      reviewer: z.number().min(1).max(65536).optional(),
       polisher: z.number().min(1).max(65536).optional(),
-      learner: z.number().min(1).max(65536).optional(),
+      expander: z.number().min(1).max(65536).optional(),
       characters: z.number().min(1).max(65536).optional(),
       summarize: z.number().min(1).max(65536).optional()
     }).optional(),
     aiWriting: z.boolean().optional(),
     workflowProvider: z.object({
+      material: z.string().optional(),
       planner: z.string().optional(),
       writer: z.string().optional(),
-      reviewer: z.string().optional(),
       polisher: z.string().optional(),
-      learner: z.string().optional()
+      expander: z.string().optional()
+    }).optional(),
+    workflowModel: z.object({
+      material: z.string().optional(),
+      planner: z.string().optional(),
+      writer: z.string().optional(),
+      polisher: z.string().optional(),
+      expander: z.string().optional()
     }).optional(),
     workflowEnabled: z.object({
+      material: z.boolean().optional(),
       planner: z.boolean().optional(),
       writer: z.boolean().optional(),
-      reviewer: z.boolean().optional(),
       polisher: z.boolean().optional(),
-      learner: z.boolean().optional()
+      expander: z.boolean().optional()
     }).optional(),
     planAsk: z.boolean().optional(),
     thinking: z.object({
+      material: z.enum(["auto", "on", "off"]).optional(),
       planner: z.enum(["auto", "on", "off"]).optional(),
       writer: z.enum(["auto", "on", "off"]).optional(),
-      reviewer: z.enum(["auto", "on", "off"]).optional(),
       polisher: z.enum(["auto", "on", "off"]).optional(),
-      learner: z.enum(["auto", "on", "off"]).optional()
+      expander: z.enum(["auto", "on", "off"]).optional()
     }).optional(),
     digestEnabled: z.boolean().optional(),
+    digestCreateCharacters: z.boolean().optional(),
     globalSkill: z.object({
       enabled: z.boolean().optional(),
       content: z.string().optional()

@@ -7,18 +7,23 @@
  *
  * 防重粒度（两类）：
  * - 规划类（kind ∈ PLAN_KINDS，动卷/章目录树）：同一 storyId 全局互斥（防树写冲突）。
- * - 正文类（writer/review/polish/learn…）：按 chapterId 互斥。
+ * - 正文类（writer/polish…）：按 chapterId 互斥。
  */
+import { setLogJob, clearLogJob, setLogStory, clearLogStory } from "./aiLog.js";
 
 export type JobKind =
   | "outline"        // 整书大纲生成
   | "volume_regen"   // 卷章纲生成
   | "volume_draft"   // 卷级草案
+  | "volume_synopsis" // 卷总纲（详细剧情梗概）生成
+  | "chapter_plan"   // 章纲 + 事件表（实验管线）
+  | "batch_writer"   // 批量生成章节正文（一次 N 章，服务端串行）
+  | "design_import"  // 设计稿导入（后台：结构 + 角色/线/总纲/细纲）
   | "detail"         // 细纲生成
+  | "chapter_analyze" // 章设定分析（剧情概要 → 属性/情绪/结构字段，只读建议）
+  | "character_suggest" // AI 建议角色（剧情概述+卷纲 → 角色候选卡，不落库）
   | "writer"         // 成章（流式）
-  | "review"         // 文风审查
   | "polish"         // 润色
-  | "learn"          // 风格学习
   | "notes"          // 便签总结
   | "suggest";       // 角色建议
 
@@ -30,16 +35,24 @@ export interface JobInfo {
   chapterId?: string;
   /** 人类可读：正在做什么（如 生成第 1 卷《赘婿篇》章纲） */
   label: string;
-  /** 工作流键（planner/writer/reviewer/polisher/learner），决定用哪个模型配置 */
+  /** 工作流键（material/planner/writer/polisher/expander），决定用哪个模型配置 */
   workflow: string;
   /** 实际模型名（如 deepseek-v4-flash） */
   model: string;
   startedAt: number;
+  /** 进度（批量任务用：当前第几章/共几章） */
+  progress?: { current: number; total: number; chapterNo?: number; chapterTitle?: string };
+  /** 是否已被用户请求中断（进行中的中断请求；任务收尾后随任务消失） */
+  aborting?: boolean;
 }
 
-const PLAN_KINDS: JobKind[] = ["outline", "volume_regen", "volume_draft", "detail"];
+const PLAN_KINDS: JobKind[] = ["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "design_import", "chapter_analyze", "character_suggest"];
 
 const jobs = new Map<string, JobInfo>();
+/** 批量成章的停止请求（按 storyId：当前章写完后停止，不打断正在生成的章） */
+const batchCancel = new Set<string>();
+/** 进行中任务的中断器：id → AbortController（POST /api/jobs/[id]/abort 触发） */
+const aborters = new Map<string, AbortController>();
 let seq = 0;
 
 function genId(): string {
@@ -56,6 +69,10 @@ export function findConflict(input: {
 }): JobInfo | null {
   for (const j of jobs.values()) {
     if (j.storyId !== input.storyId) continue;
+    // 批量成章会连续写多章正文：同一故事期间独占，避免与其它 AI 任务互相破坏
+    if (input.kind === "batch_writer" || j.kind === "batch_writer") {
+      return j;
+    }
     if (PLAN_KINDS.includes(input.kind) && PLAN_KINDS.includes(j.kind)) {
       // 规划类：同一故事任何规划任务在跑即冲突（防卷/章目录树写冲突）
       return j;
@@ -80,12 +97,44 @@ export function startJob(input: Omit<JobInfo, "id" | "startedAt">): JobInfo {
   }
   const job: JobInfo = { ...input, id: genId(), startedAt: Date.now() };
   jobs.set(job.id, job);
+  aborters.set(job.id, new AbortController());
   return job;
 }
 
 /** 结束任务（成功或失败都必须调用） */
 export function endJob(id: string): void {
   jobs.delete(id);
+  aborters.delete(id);
+}
+
+/** 取任务中断信号（交给 AI 客户端 opts.signal）：任务结束时由调用方决定；已中断则立即为 aborted */
+export function jobSignal(id: string): AbortSignal | undefined {
+  return aborters.get(id)?.signal;
+}
+
+/**
+ * 请求中断一个正在运行的任务：
+ * - 置 aborting 标记并 abort 该任务的 AbortController（AI 请求会被立刻取消）；
+ * - 返回是否找到该任务。
+ */
+export function abortJob(id: string): { found: boolean; job?: JobInfo } {
+  const j = jobs.get(id);
+  if (!j) return { found: false };
+  j.aborting = true;
+  aborters.get(id)?.abort(new DOMException("用户请求中断任务", "AbortError"));
+  return { found: true, job: j };
+}
+
+/** 中断某故事当前全部进行中的任务（任务栏「工作中断」按钮用） */
+export function abortJobsForStory(storyId: string): number {
+  let n = 0;
+  for (const j of [...jobs.values()]) {
+    if (j.storyId !== storyId) continue;
+    j.aborting = true;
+    aborters.get(j.id)?.abort(new DOMException("用户请求中断任务", "AbortError"));
+    n += 1;
+  }
+  return n;
 }
 
 /** 当前全部活动任务（按开始时间排序，新任务在后） */
@@ -97,6 +146,7 @@ export function listJobs(): JobInfo[] {
 export function isBusy(matcher: { kind?: JobKind; storyId: string; volumeId?: string; chapterId?: string }): boolean {
   for (const j of jobs.values()) {
     if (j.storyId !== matcher.storyId) continue;
+    if (j.kind === "batch_writer" || matcher.kind === "batch_writer") return true;
     if (!matcher.kind) {
       if (PLAN_KINDS.includes(j.kind)) return true;
       continue;
@@ -116,15 +166,38 @@ export function isBusy(matcher: { kind?: JobKind; storyId: string; volumeId?: st
   return false;
 }
 
-/** 包装一次 AI 生成：startJob（同目标冲突抛错）→ fn → finally endJob */
+/** 请求停止某故事的批量成章：只在"当前章写完后"生效 */
+export function requestBatchCancel(storyId: string): void { batchCancel.add(storyId); }
+export function isBatchCancelRequested(storyId: string): boolean { return batchCancel.has(storyId); }
+export function clearBatchCancel(storyId: string): void { batchCancel.delete(storyId); }
+
+/** 更新运行中任务的展示信息（label/进度）；任务已结束时静默忽略 */
+export function updateJob(id: string, patch: Partial<Pick<JobInfo, "label" | "progress">>): void {
+  const j = jobs.get(id);
+  if (!j) return;
+  if (typeof patch.label === "string" && patch.label) j.label = patch.label;
+  if (patch.progress) j.progress = patch.progress;
+}
+
+/**
+ * 包装一次 AI 生成：startJob（同目标冲突抛错）→ fn(update) → finally endJob。
+ * fn 可用 update({label,progress}) 实时改写顶部指示条（批量任务用）。
+ */
 export async function withJob<T>(
   input: Omit<JobInfo, "id" | "startedAt">,
-  fn: () => Promise<T>
+  fn: (
+    update: (patch: Partial<Pick<JobInfo, "label" | "progress">>) => void,
+    signal: AbortSignal
+  ) => Promise<T>
 ): Promise<T> {
   const job = startJob(input);
+  setLogJob(job.id);
+  setLogStory(input.storyId);
   try {
-    return await fn();
+    return await fn((patch) => updateJob(job.id, patch), jobSignal(job.id) as AbortSignal);
   } finally {
     endJob(job.id);
+    clearLogJob();
+    clearLogStory();
   }
 }

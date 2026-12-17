@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import StoryListPage from "./pages/StoryListPage";
 import StoryWorkspacePage from "./pages/StoryWorkspacePage";
 import SettingsPage from "./pages/SettingsPage";
+import WritingSettingsPage from "./pages/WritingSettingsPage";
 import { useTheme } from "./hooks/useTheme";
 import JobsIndicator from "./components/JobsIndicator";
 
@@ -70,6 +71,8 @@ export default function App() {
     page = <StoryWorkspacePage key={id} storyId={id} />;
   } else if (route.startsWith("/settings")) {
     page = <SettingsPage />;
+  } else if (route.startsWith("/writing")) {
+    page = <WritingSettingsPage />;
   } else {
     page = <StoryListPage />;
   }
@@ -85,7 +88,7 @@ export default function App() {
       <header className="topbar">
         <a className="logo" href="#/" title="返回首页">
           <img className="logo-icon" src="/story-lite-icon.svg" alt="story-lite 图标" />
-          <span className="logo-text">story-lite<small>AI 辅助写作（规划/成文/文风审查）</small></span>
+          <span className="logo-text">story-lite<small>AI 辅助写作（规划/成文/润色）</small></span>
         </a>
         <div className="spacer" />
         <JobsIndicator />
@@ -98,6 +101,7 @@ export default function App() {
           {THEME_ICON[mode] ?? "🌗"} {THEME_LABEL[mode] ?? "跟随系统"}
         </button>
         {nav("#/", "📚 我的故事")}
+        {nav("#/writing", "✍️ 写作设置")}
         {nav("#/settings", "⚙️ AI 设置")}
       </header>
       <div className="main">{page}</div>

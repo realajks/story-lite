@@ -312,3 +312,55 @@ button.btn.green:hover { background: #5fc48d; }
   .content { padding: 12px; }
   .row { flex-direction: column; }
 }
+
+/* ===== AI 工作指示条 / 中断按钮 ===== */
+.job-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--text-dim); background: var(--bg-elev2);
+  max-width: 560px; overflow: hidden; white-space: nowrap;
+}
+.job-chip.idle { opacity: 0.75; }
+.job-chip.busy { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.job-chip .job-text { overflow: hidden; text-overflow: ellipsis; }
+.job-chip small { opacity: 0.8; }
+.job-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+.job-spin {
+  width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+  border: 2px solid currentColor; border-right-color: transparent;
+  animation: jobspin 0.9s linear infinite;
+}
+@keyframes jobspin { to { transform: rotate(360deg); } }
+button.job-abort {
+  margin-left: 4px; flex-shrink: 0;
+  background: transparent; border: 1px solid var(--red); color: var(--red);
+  border-radius: 999px; padding: 1px 9px; font-size: 11px; cursor: pointer;
+}
+button.job-abort:hover { background: var(--red-soft); }
+button.job-abort:disabled { opacity: 0.6; cursor: default; }
+.job-abort-group { display: inline-flex; gap: 2px; }
+
+/* ===== AI 消耗日志（token 统计） ===== */
+.ailog-summary { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 12px; color: var(--text-dim); margin-bottom: 10px; }
+.ailog-summary b { color: var(--text); font-size: 14px; }
+.ailog-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.ailog-toolbar select, .ailog-toolbar input {
+  background: var(--bg-elev2); border: 1px solid var(--border); color: var(--text);
+  border-radius: var(--radius-sm); padding: 5px 8px; font-size: 12px;
+}
+.ailog-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ailog-table th, .ailog-table td {
+  text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.ailog-table th { color: var(--text-faint); font-weight: 500; white-space: nowrap; }
+.ailog-table td.num, .ailog-table th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ailog-table .fail { color: var(--red); }
+.ailog-table .ok { color: var(--green); }
+.ailog-table .sub { display: block; color: var(--text-faint); font-size: 11px; }
+.ailog-wrap { max-height: 380px; overflow-y: auto; }
+
+/* ===== 章节批量删除 ===== */
+.batch-del-bar { padding: 6px 10px; border: 1px dashed var(--border); border-radius: var(--radius-sm); background: var(--bg-elev2); }
+.batch-del-bar input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; }
+.chapter-card input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; }

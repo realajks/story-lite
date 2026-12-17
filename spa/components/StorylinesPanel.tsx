@@ -164,7 +164,7 @@ export default function StorylinesPanel({ storyId }: { storyId: string }) {
           本面板负责<b>跟踪统计与管理</b>：查看每条线的事件流（哪卷哪章推进到什么）、切换状态（进行中/已收束/搁置）、
           调整活跃卷范围（贯穿全书 / 仅某卷 / 第 X–Y 卷）与删除。
           <b>新建线的入口</b>：贯穿全书或多卷的线 → <b>故事信息</b>页；只在本卷推进的短线 → 该<b>卷总纲</b>页。
-          主线连续多章无推进会在生成章纲时提示；重建卷纲/章纲会自动清理作废的推进记录与限定范围的线。
+          主线连续多章无推进会在生成章节细纲时提示；重建卷纲/章目会自动清理作废的推进记录与限定范围的线。
         </div>
         <div className="card-sub" style={{ marginBottom: 8 }}>
           {lines.length === 0
@@ -209,7 +209,7 @@ export default function StorylinesPanel({ storyId }: { storyId: string }) {
               {s.kind === "主线" && mainCount > 1 ? <span style={{ color: "var(--warn, #c98a00)" }}>⚠️ 多条主线——建议只留一条承载核心目标，其余标为支线。 </span> : null}
               {s.events?.length
                 ? <>已推进 {s.events.length} 章{lastEv ? ` · 最近：第${lastEv.vol_no}卷·第${lastEv.chapter_no}章《${lastEv.chapter_title || "?"}》` : ""}</>
-                : s.state === "进行中" ? <span style={{ color: "var(--text-dim)" }}>尚未开始推进（生成章纲/细纲后会自动打底）</span> : null}
+                : s.state === "进行中" ? <span style={{ color: "var(--text-dim)" }}>尚未开始推进（生成章节细纲后会自动打底）</span> : null}
             </div>
             {s.events?.length > 0 && (
               <details style={{ marginTop: 8 }}>

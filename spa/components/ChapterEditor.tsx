@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import NoteSticker from "./NoteSticker";
+import PolishDiff from "./PolishDiff";
+import ChapterCheckBar from "./ChapterCheckBar";
+import { buildPolishDiff } from "../lib/polishDiff";
 import { useJobs, jobBusy } from "../hooks/useJobs";
-import { digestApi, outlineApi } from "../api/client";
-import type { Note } from "../types";
+import { chapterCheckApi, chapterPlanApi, detailApi, digestApi, outlineApi } from "../api/client";
+import type { ChapterValidation, Note } from "../types";
 
 interface Props {
   chapterId: string;
@@ -16,15 +19,7 @@ interface Props {
 }
 
 interface Segment { plot_point_id: string; seq: number; ai: string; user: string; }
-interface WriterResult { ai_draft: string; segments: { plot_point_id: string; html: string }[]; word_count: number; note: string; }
-interface LearnDiff { label: string; original: string; modified: string; changed: boolean; }
-interface LearnResult {
-  version: number; diff_summary: string;
-  added: { rule_id: string; description: string; example?: string }[];
-  modified: { rule_id: string; description: string }[];
-  reinforced: { rule_id: string; description: string }[];
-  diff: LearnDiff[];
-}
+interface WriterResult { ai_draft: string; segments: { plot_point_id: string; html: string }[]; word_count: number; note: string; validation?: ChapterValidation | null; }
 interface PlotPointInfo { id: string; seq: number; function?: string; summary?: string; }
 
 function ToolBtn({ onClick, active, label, title }: {
@@ -40,14 +35,18 @@ function ToolBtn({ onClick, active, label, title }: {
 
 export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   const [wordCount, setWordCount] = useState(0);
+  const [validation, setValidation] = useState<ChapterValidation | null>(null);
+  const [validationStale, setValidationStale] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const validationRef = useRef<ChapterValidation | null>(null);
+  const [hasPlan, setHasPlan] = useState(false);
+  const [hasDetailPoints, setHasDetailPoints] = useState(false);
   const [savedAt, setSavedAt] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // M3
-  const [review, setReview] = useState<{ checked_at: number; stats: { charCount: number; sentenceCount: number; paragraphCount: number }; deviations: { metric: string; label: string; value: number; range: [number, number]; unit: string; level: string }[]; hits: { paragraph: number; snippet: string; rule: string; problem: string; suggestion: string }[]; verified: number[]; note?: string } | null>(null);
-  const [reviewing, setReviewing] = useState(false);
   const [polish, setPolish] = useState<{ original: string; polished: string; note: string } | null>(null);
   const [polishing, setPolishing] = useState(false);
   const [polishInstruction, setPolishInstruction] = useState("");
@@ -55,12 +54,14 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   // M4/M5
   const [aiWriting, setAiWriting] = useState(false);
   const [digestEnabled, setDigestEnabled] = useState(true);
+  /** 定稿归纳提示的「疑似路人」名字（已建卡）→ 一键清理用 */
+  const [minorNames, setMinorNames] = useState<string[]>([]);
   const [providerList, setProviderList] = useState<{ name: string; label: string }[]>([]);
   const [modelOverride, setModelOverride] = useState("");
   const [storyId, setStoryId] = useState("");
   const [styleList, setStyleList] = useState<string[]>([]);
   const jobs = useJobs();
-  // 章级正文任务在跑：成章/审查/润色（storyId 载入后才生效）
+  // 章级正文任务在跑：成章/润色（storyId 载入后才生效）
   const busyChapter = Boolean(storyId && jobBusy(jobs, { storyId, chapterId }));
   const [styleSel, setStyleSel] = useState("");
   const [opMsg, setOpMsg] = useState("");
@@ -75,9 +76,8 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   const [writing, setWriting] = useState(false);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [points, setPoints] = useState<PlotPointInfo[]>([]);
-  const [learning, setLearning] = useState(false);
-  const [learnResult, setLearnResult] = useState<LearnResult | null>(null);
-  const [learnHint, setLearnHint] = useState<{ hasAi: boolean; hasUser: boolean; changed: number }>({ hasAi: false, hasUser: false, changed: 0 });
+
+  useEffect(() => { validationRef.current = validation; }, [validation]);
 
   const doSave = useCallback(async (html: string): Promise<boolean> => {
     try {
@@ -89,6 +89,8 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
       if (!res.ok) throw new Error("保存失败");
       const data = await res.json();
       setWordCount(data.word_count ?? 0);
+      // 正文已改动，旧体检结果失效；等下次体检或 API 读取时刷新
+      if (validationRef.current) setValidationStale(true);
       setSavedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
       setError("");
       return true;
@@ -109,17 +111,15 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     }
   });
 
-  // 载入：正文（新结构）+ 审查 + 设置 + 学习预览 + 剧情点
+  // 载入：正文（新结构）+ 设置 + 剧情点
   useEffect(() => {
     if (!editor) return;
     let cancelled = false;
     (async () => {
       try {
-        const [cRes, rRes, sRes, lRes, dRes] = await Promise.all([
+        const [cRes, sRes, dRes] = await Promise.all([
           fetch(`/api/chapters/${chapterId}/content`),
-          fetch(`/api/review/chapters/${chapterId}`),
           fetch(`/api/settings`),
-          fetch(`/api/learn/chapters/${chapterId}`),
           fetch(`/api/detail/chapters/${chapterId}`)
         ]);
         const cData = await cRes.json();
@@ -128,10 +128,10 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
           if (cur) editor.commands.setContent(cur, { emitUpdate: false });
           setWordCount(cData.word_count ?? 0);
           setSegments(cData.segments ?? []);
+          setValidation(cData.validation ?? null);
+          setValidationStale(Boolean(cData.validation_stale));
           if (cData.user_version_at) setSavedAt(new Date(cData.user_version_at).toLocaleTimeString("zh-CN", { hour12: false }));
         }
-        const rData = await rRes.json();
-        if (!cancelled && rData.review) setReview(rData.review);
         const sData = await sRes.json();
         if (!cancelled) {
           setAiWriting(sData.aiWriting === true);
@@ -143,16 +143,14 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
               .map((n) => ({ name: n, label: sData.labels?.[n] ?? n }))
           );
         }
-        const lData = await lRes.json();
-        if (!cancelled) setLearnHint({ hasAi: lData.hasAi, hasUser: lData.hasUser, changed: lData.diff?.length ?? 0 });
         const dData = await dRes.json();
         if (!cancelled && dData.plot_points) {
           setPoints(dData.plot_points.map((p: PlotPointInfo) => ({ id: p.id, seq: p.seq, function: p.function, summary: p.summary })));
           const sid = dData.chapter?.story_id ?? "";
           setStoryId(sid);
           if (sid) {
-            fetch(`/api/stories/${sid}/styles`).then((r) => r.json()).then((sd) => {
-              if (!cancelled) setStyleList(sd.enabled ?? sd.story ?? []);
+            fetch("/api/styles/templates").then((r) => r.json()).then((sd) => {
+              if (!cancelled) setStyleList(sd.templates ?? []);
             }).catch(() => { /* ignore */ });
           }
         }
@@ -170,6 +168,37 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     if (streamDrain.current) clearTimeout(streamDrain.current);
   }, []);
 
+  /** 从服务端重新载入正文与体检（扩写中断/失败后避免界面停留在过期内容） */
+  const refreshContent = useCallback(async () => {
+    try {
+      const d = await fetch(`/api/chapters/${chapterId}/content`).then((r) => r.json());
+      const cur = d.user_version || d.ai_draft || "";
+      editor?.commands.setContent(cur, { emitUpdate: false });
+      setWordCount(d.word_count ?? 0);
+      setSegments(d.segments ?? []);
+      setValidation(d.validation ?? null);
+      setValidationStale(Boolean(d.validation_stale));
+    } catch { /* ignore */ }
+  }, [chapterId, editor]);
+
+  /** 手动体检：先保存当前编辑器内容，再走规则校验 */
+  const runCheck = async () => {
+    if (!editor || checking) return;
+    setChecking(true);
+    setError("");
+    try {
+      const saved = await doSave(editor.getHTML());
+      if (!saved) return;
+      const r = await chapterCheckApi.run(chapterId);
+      setValidation(r.validation);
+      setValidationStale(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const reloadNotes = useCallback(async () => {
     try {
       const r = await fetch(`/api/notes/chapter/${chapterId}`);
@@ -181,6 +210,10 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   }, [chapterId]);
 
   useEffect(() => { void reloadNotes(); }, [reloadNotes]);
+  useEffect(() => {
+    void chapterPlanApi.get(chapterId).then((r) => setHasPlan(Boolean(r.plan))).catch(() => setHasPlan(false));
+    void detailApi.get(chapterId).then((d) => setHasDetailPoints((d.plot_points ?? []).length > 0)).catch(() => setHasDetailPoints(false));
+  }, [chapterId]);
 
   // 拖拽调宽（右列）
   const onResizeStart = (e: React.MouseEvent) => {
@@ -252,8 +285,6 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     setWordCount(r.word_count ?? 0);
     setSegments((r.segments ?? []).map((s, i) => ({ plot_point_id: s.plot_point_id, seq: i + 1, ai: s.html, user: s.html })));
     setSavedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
-    setReview(null);
-    setLearnResult(null);
   };
 
   // 成章模型/文风：选择即记忆（按故事持久化），下次进入自动恢复
@@ -275,13 +306,26 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storyId, providerList, styleList]);
 
-  const draftWithAI = async () => {
-    // 成章 = 重写：编辑器有旧稿先确认，再清空（服务端 .legacy 留档）后全新生成
+  const draftWithAI = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
+    // 成章 = 重写；扩写 = 先保存当前正文，由服务端读取后清空留档，再按体检重写完整新稿
+    const isExpand = mode === "expand";
     const hadText = Boolean(editor?.getText().trim());
-    if (hadText && !window.confirm("正文已有旧稿。成章会先清空旧稿再全新生成（旧稿自动留档，可回滚）。确定继续？")) return;
+    if (isExpand && !hadText) {
+      setError("本章还没有正文，不能扩写。");
+      return;
+    }
+    if (hadText && !window.confirm(isExpand
+      ? "扩写会先清空旧稿，再按体检结果重写为完整新稿（旧稿自动留档，可回滚）。确定继续？"
+      : "正文已有旧稿。成章会先清空旧稿再全新生成（旧稿自动留档，可回滚）。确定继续？")) return;
+    if (isExpand) {
+      const saved = await doSave(editor?.getHTML() ?? "");
+      if (!saved) return;
+    }
     setWriting(true);
     setError("");
     setOpMsg("");
+    setValidation(null);
+    setValidationStale(false);
     clearStreamFlush();
     streamPending.current = "";
     reasonPending.current = "";
@@ -293,23 +337,28 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     setStreamPanel(true);
     const ctrl = new AbortController();
     streamAbort.current = ctrl;
-    let doneResult: WriterResult | null = null;
+    const doneBox: { value: WriterResult | null } = { value: null };
     try {
-      if (hadText) {
+      if (hadText && !isExpand) {
         await fetch(`/api/chapters/${chapterId}/content/clear`, { method: "POST" });
         editor?.commands.setContent("", { emitUpdate: false });
         setWordCount(0);
       }
-      const res = await fetch(`/api/writer/chapters/${chapterId}/stream`, {
+      const res = await fetch(isExpand
+        ? `/api/writer/chapters/${chapterId}/expand/stream`
+        : `/api/writer/chapters/${chapterId}/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction: "", provider: modelOverride || undefined, style: styleSel || undefined }),
+        body: JSON.stringify(isExpand
+          ? { provider: modelOverride || undefined, style: styleSel || undefined }
+          : { instruction: "", provider: modelOverride || undefined, style: styleSel || undefined, pipeline }),
         signal: ctrl.signal
       });
       if (!res.ok || !res.body) {
         const d = await res.json().catch(() => ({}));
         throw new Error(d.error ?? "生成失败");
       }
+      streamAbort.current = ctrl;
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
@@ -343,7 +392,7 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
           } catch { /* ignore */ }
         } else if (event === "done") {
           try {
-            doneResult = JSON.parse(data) as WriterResult;
+            doneBox.value = JSON.parse(data) as WriterResult;
           } catch { /* ignore */ }
         } else if (event === "error") {
           let msg = "生成失败";
@@ -371,18 +420,26 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
         }
       }
       commit();
-      if (doneResult) {
-        applyWriterResult(doneResult);
+      if (doneBox.value) {
+        applyWriterResult(doneBox.value);
+        setValidation(doneBox.value.validation ?? null);
+        setValidationStale(false);
         setStreamPanel(false);
-        setOpMsg(`已由 ${modelOverride ? providerLabel(modelOverride) : "按设置（默认）"} · 文风「${styleSel || "默认文风"}」全新成章${hadText ? "（旧稿已清空留档）" : ""}，可在下方剧情点栏对照修改`);
+        setOpMsg(isExpand
+          ? `已按体检扩写为完整新稿${hadText ? "（旧稿已清空留档）" : ""}，可在下方剧情点栏对照修改`
+          : `已由 ${modelOverride ? providerLabel(modelOverride) : "按设置（默认）"} · 写作要求「${styleSel || "默认写作要求"}」全新成章${hadText ? "（旧稿已清空留档）" : ""}，可在下方剧情点栏对照修改`);
         // 定稿归纳自动执行（仅在总开关开启时；失败静默可在工具栏手动再试）
         try { if (storyId && digestEnabled) await digestApi.run(chapterId); } catch { /* 可在工具栏手动再试 */ }
       } else if (!ctrl.signal.aborted) {
         throw new Error("连接中断，未收到完整结果");
       }
     } catch (e) {
+      // 扩写由服务端清空旧稿：中断/失败后从服务端重新读，避免界面显示过期内容/体检
+      if (isExpand) await refreshContent();
       if ((e as Error).name === "AbortError" || ctrl.signal.aborted) {
-        setError(hadText ? "已停止生成：旧稿已清空留档，正文已清空。可再次成章或手动写作。" : "已停止生成（本次未写入章节）。");
+        setError(isExpand
+          ? "已停止扩写（如服务端已开始，旧稿已留档；正文以当前保存为准）。"
+          : hadText ? "已停止生成：旧稿已清空留档，正文已清空。可再次成章或手动写作。" : "已停止生成（本次未写入章节）。");
       } else {
         setError((e as Error).message);
       }
@@ -396,6 +453,7 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   };
 
   const stopDraft = () => {
+    // 物理中断：本地 SSE 连接立刻断开；服务端在请求断开时由 req.signal 监听自动 abortJob
     streamAbort.current?.abort();
   };
 
@@ -412,9 +470,19 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
       const r = await digestApi.run(chapterId);
       const res = r.result;
       const cand = res.candidates.length ? `；识别到 ${res.candidates.length} 条正文伏笔候选 → 去「📌 伏笔管理」确认建档` : "";
+      const created = Number(res.characters_created ?? 0);
+      const createdTxt = created > 0 ? `；新建角色 ${created} 个（${(res.created_names ?? []).join("、")}）` : "";
+      const suspectsTxt = (res.suspects ?? []).length
+        ? `；疑似同一人：${(res.suspects ?? []).map((x) => `${x.name}≈${x.maybe_same_as}`).join("、")}（未合并，请到角色管理确认）`
+        : "";
+      const minorTxt = (res.minor_characters ?? []).length
+        ? `；疑似路人（只出现一次，已建卡）：${(res.minor_characters ?? []).join("、")} → 可到角色管理按需删除`
+        : "";
+      setMinorNames(res.minor_characters ?? []);
       setOpMsg(
         `📋 定稿归纳完成：章摘要${res.chapter_summary ? "✓" : "—"} · 人物经历 ${res.characters_updated} 位` +
         (res.unknown_names.length ? `（未建档：${res.unknown_names.join("、")}）` : "") +
+        createdTxt + suspectsTxt + minorTxt +
         ` · 故事线 ${res.lines_updated} 条${cand}。正文再改动后可重跑，结果覆盖旧版。`
       );
     } catch (e) {
@@ -424,15 +492,32 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     }
   };
 
-  /** 🔒 锁定定稿 / 解锁：锁定章在重生成章纲时保留，作为后续规划的事实边界 */
+  /** 一键清理定稿归纳提示的「疑似路人」角色（已建卡；删了可重跑归纳再建） */
+  const removeMinorCharacters = async () => {
+    if (!storyId || !minorNames.length) return;
+    if (!confirm(`删除疑似路人角色？\n${minorNames.join("、")}\n删除后如需恢复可重跑定稿归纳。`)) return;
+    try {
+      const res = await fetch(`/api/characters/story/${storyId}/delete-by-names`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ names: minorNames })
+      });
+      const d = await res.json().catch(() => ({})) as { removed?: string[]; error?: string };
+      if (!res.ok) throw new Error(d.error ?? "删除失败");
+      setOpMsg(`已删除疑似路人角色：${(d.removed ?? []).join("、") || "（无）"}`);
+      setMinorNames([]);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  /** 🔒 锁定定稿 / 解锁：锁定章在重生成章目时保留，作为后续规划的事实边界 */
   const toggleLock = async () => {
     try {
       await outlineApi.updateChapter(chapterId, { locked: !locked });
       const next = !locked;
       setLocked(next);
       setOpMsg(next
-        ? "🔒 已锁定定稿：重生成章纲时本章保留、后续规划以本章为事实依据（正文再改动请重新「📋 定稿归纳」）。"
-        : "🔓 已解锁：重生成章纲时本章不再受保护（旧稿仍会留档）。");
+        ? "🔒 已锁定定稿：重生成章目时本章保留、后续规划以本章为事实依据（正文再改动请重新「📋 定稿归纳」）。"
+        : "🔓 已解锁：重生成章目时本章不再受保护（旧稿仍会留档）。");
     } catch (e) {
       setError((e as Error).message);
     }
@@ -443,46 +528,31 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
       .then((d) => setLocked(Boolean(d?.chapter?.locked))).catch(() => { /* ignore */ });
   }, [chapterId]);
 
-  // ===== M5 学习 =====
-  const runLearn = async () => {
-    setLearning(true);
-    setError("");
-    try {
-      const res = await fetch(`/api/learn/chapters/${chapterId}/run`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "学习失败");
-      setLearnResult(data.result);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLearning(false);
-    }
-  };
-
-  // ===== M3 审查/润色 =====
-  const runReview = async () => {
-    setReviewing(true);
-    setError("");
-    try {
-      const res = await fetch(`/api/review/chapters/${chapterId}/run`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "审查失败");
-      setReview(data.review);
-    } catch (e) { setError((e as Error).message); } finally { setReviewing(false); }
-  };
-
+  // ===== M3 润色 =====
   const runPolish = async () => {
     setPolishing(true);
     setError("");
     try {
       const res = await fetch(`/api/polish/chapters/${chapterId}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instruction: polishInstruction })
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instruction: polishInstruction, style: styleSel || undefined })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "润色失败");
+      if (!String(data.polished ?? "").trim()) throw new Error("模型未返回润色后的正文，请重试或换模型");
       setPolish(data);
     } catch (e) { setError((e as Error).message); } finally { setPolishing(false); }
   };
+
+  /** 润色对照：以原文为底，标出删除/新增（不并排两份稿） */
+  /** 润色对照：以原文为底，标出删除/新增（不并排两份稿） */
+  const polishDiff = useMemo(
+    () => (polish ? buildPolishDiff(polish.original, polish.polished) : null),
+    [polish]
+  );
+  const polishPanelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (polish) polishPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [polish]);
 
   const applyPolish = async () => {
     if (!polish) return;
@@ -491,7 +561,6 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
       editor?.commands.setContent(polish.polished, { emitUpdate: false });
       setPolish(null);
       setPolishInstruction("");
-      setReview(null);
     }
   };
 
@@ -513,26 +582,18 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
                 {providerList.map((p) => <option key={p.name} value={p.name}>{p.label}</option>)}
               </select>
             </label>
-            <label className="ed-model-pick" title="本章使用的文风（故事级模板）；选择会自动记住，下次进入本故事恢复">
-              <span>文风</span>
+            <label className="ed-model-pick" title="本章使用的写作要求（总库模板）；选择会自动记住，下次进入本故事恢复">
+              <span>写作要求</span>
               <select className="ed-input" value={styleSel} onChange={(e) => setStylePersist(e.target.value)}>
-                <option value="">默认文风</option>
-                {styleList.filter((x) => x !== "默认文风").map((x) => <option key={x} value={x}>{x}</option>)}
+                <option value="">默认写作要求</option>
+                {styleList.filter((x) => x !== "默认写作要求").map((x) => <option key={x} value={x}>{x}</option>)}
               </select>
             </label>
-            <button className="btn sm" disabled={writing || busyChapter} title={busyChapter ? "有 AI 任务正在进行中，请等待完成" : "按细纲剧情点写完整章，写作过程实时显示，完成后自动落位"} onClick={() => void draftWithAI()}>
+            <button className="btn sm" disabled={writing || busyChapter || (!hasPlan && !hasDetailPoints)} title={busyChapter ? "有 AI 任务正在进行中，请等待完成" : hasDetailPoints ? "按章节细纲剧情点写完整章，写作过程实时显示，完成后自动落位" : hasPlan ? "按旧章纲/事件写完整章（兼容）" : "先生成章节细纲，再成章"} onClick={() => void draftWithAI("plan")}>
               {writing ? "写作中…" : "🤖 成章"}
             </button>
           </>
         )}
-        <button className="btn sm" disabled={learning || !learnHint.hasAi || !learnHint.hasUser || learnHint.changed === 0}
-          title={learnHint.changed > 0 ? `有 ${learnHint.changed} 处修改可学习` : "需要 AI 成章 + 你修改后才能学习"}
-          onClick={() => void runLearn()}>
-          {learning ? "学习中…" : "🧠 学习我的修改"}
-        </button>
-        <button className="btn sm" disabled={reviewing || busyChapter} title={busyChapter ? "有 AI 任务正在进行中，请等待完成" : undefined} onClick={() => void runReview()}>
-          {reviewing ? "审查中…" : "🔍 文风审查"}
-        </button>
         <button className="btn sm" disabled={polishing || busyChapter} title={busyChapter ? "有 AI 任务正在进行中，请等待完成" : undefined} onClick={() => void runPolish()}>
           {polishing ? "润色中…" : "✨ 润色"}
         </button>
@@ -549,17 +610,39 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
         <button
           className={`btn sm ${locked ? "" : "ghost"}`}
           title={locked
-            ? "已锁定定稿：重生成章纲时本章保留、后续规划以已写内容为准续推。点击解锁"
-            : "锁定定稿：重生成章纲时保留本章，后续章纲/细纲以你写的内容为准承接续写"}
+            ? "已锁定定稿：重生成章目时本章保留、后续规划以已写内容为准续推。点击解锁"
+            : "锁定定稿：重生成章目时保留本章，后续章节细纲以你写的内容为准承接续写"}
           onClick={() => void toggleLock()}
         >
           {locked ? "🔓 解锁" : "🔒 锁定定稿"}
         </button>
         <button className="btn sm primary" disabled={!editor} title="保存正文内容；成章模型/文风的选择会自动记住，无需点此保存" onClick={() => editor && void doSave(editor.getHTML())}>保存</button>
       </div>
+      {!writing && (
+        <ChapterCheckBar
+          validation={validation}
+          stale={validationStale}
+          checking={checking}
+          canCheck={Boolean(editor && editor.getText().trim())}
+          onCheck={() => void runCheck()}
+          showExpand={Boolean(
+            aiWriting && (hasPlan || hasDetailPoints) && validation && !validationStale &&
+            validation.issues.some((i) => i.code === "WORD_LOW")
+          )}
+          expandDisabled={writing || busyChapter || checking || polishing || digesting}
+          onExpand={() => void draftWithAI("plan", "expand")}
+        />
+      )}
       {error && <div className="notice error" style={{ marginBottom: 8 }}>{error}</div>}
       {opMsg && !error && (
         <div className="notice" style={{ marginBottom: 8, borderColor: "var(--green)", color: "var(--text)" }}>✅ {opMsg}</div>
+      )}
+      {minorNames.length > 0 && (
+        <div className="notice warn" style={{ marginBottom: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ flex: 1, minWidth: 200 }}>👤 疑似路人（只出现一次，已建卡）：{minorNames.join("、")}</span>
+          <button className="btn sm danger" onClick={() => void removeMinorCharacters()}>删除这些角色</button>
+          <button className="btn sm ghost" onClick={() => setMinorNames([])}>保留</button>
+        </div>
       )}
       {streamPanel && (
         <div className="ed-stream-panel">
@@ -589,11 +672,6 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
             {streamText}
             <span className="ed-stream-cursor">▍</span>
           </div>
-        </div>
-      )}
-      {learnHint.hasAi && learnHint.hasUser && learnHint.changed > 0 && (
-        <div className="notice" style={{ marginBottom: 8, borderColor: "var(--accent)" }}>
-          💡 检测到 {learnHint.changed} 处你的修改（vs AI 原稿），点「🧠 学习我的修改」可提炼进风格库。
         </div>
       )}
       <div className="ce-row">
@@ -626,7 +704,7 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
             <div className="notes-resizer" title="拖动调整便签栏宽度" onMouseDown={onResizeStart} />
             <aside className="editor-notes" style={{ width: notesWidth }}>
               <div className="editor-notes-head" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span style={{ flex: 1 }}>📌 本章便签{notes.length ? `（${notes.length}）` : ""}</span>
+                <span style={{ flex: 1 }}>📌 本章便签（仅本地记录，不进入 AI）{notes.length ? `（${notes.length}）` : ""}</span>
                 <button className="btn sm" style={{ padding: "1px 7px" }} title="收起便签栏（便签不删除）" onClick={() => setNotesHidden(true)}>»</button>
               </div>
               {notesLoading ? (
@@ -643,102 +721,15 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
         )}
       </div>
 
-      {/* ===== M5 学习结果 ===== */}
-      {learnResult && (
-        <div className="ed-panel">
-          <div className="ed-panel-head"><span>🧠 学习完成 · 风格库升至 v{learnResult.version}</span></div>
-          <div className="ed-section"><div className="ed-stat">{learnResult.diff_summary}</div></div>
-          {learnResult.added.length > 0 && (
-            <div className="ed-section">
-              <div className="ed-section-title">🆕 新增规则（{learnResult.added.length}）</div>
-              {learnResult.added.slice(0, 8).map((r, i) => (
-                <div key={i} className="ed-hit">
-                  <div><b>{r.rule_id}</b> {r.description}</div>
-                  {r.example && <div className="ed-suggestion">例句：「{r.example}」</div>}
-                </div>
-              ))}
-              {learnResult.added.length > 8 && <div className="ed-stat">…共 {learnResult.added.length} 条</div>}
-            </div>
-          )}
-          {learnResult.modified.length > 0 && (
-            <div className="ed-section">
-              <div className="ed-section-title">✏️ 修正规则（{learnResult.modified.length}）</div>
-              {learnResult.modified.slice(0, 6).map((r, i) => (
-                <div key={i} className="ed-hit"><div><b>{r.rule_id}</b> {r.description}</div></div>
-              ))}
-            </div>
-          )}
-          {learnResult.reinforced.length > 0 && (
-            <div className="ed-section">
-              <div className="ed-section-title">✅ 强化确认（{learnResult.reinforced.length}）</div>
-              <div className="ed-stat">{learnResult.reinforced.slice(0, 10).map((r) => r.rule_id).join("、")}{learnResult.reinforced.length > 10 ? "…" : ""}</div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ===== M3 审查结果 ===== */}
-      {review && (
-        <div className="ed-panel">
-          <div className="ed-panel-head">
-            <span>文风审查结果 · {new Date(review.checked_at).toLocaleString("zh-CN", { hour12: false })}</span>
-            <span className="ed-stat">字数 {review.stats.charCount} · 句 {review.stats.sentenceCount} · 段 {review.stats.paragraphCount}</span>
-          </div>
-          {review.deviations.length > 0 && (
-            <div className="ed-section">
-              <div className="ed-section-title">📊 量化自检（{review.deviations.length} 项偏离基准）</div>
-              <table className="ed-table">
-                <thead><tr><th>指标</th><th>当前值</th><th>基准区间</th><th>级别</th></tr></thead>
-                <tbody>
-                  {review.deviations.map((d) => (
-                    <tr key={d.metric}>
-                      <td>{d.label}</td><td>{d.value}{d.unit}</td>
-                      <td>{d.range[0]}–{d.range[1]}{d.unit}</td>
-                      <td>{d.level === "error" ? "⚠️ 严重" : "⚠ 偏离"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {review.hits.length > 0 ? (
-            <div className="ed-section">
-              <div className="ed-section-title">📋 意见清单（{review.hits.length} 处命中）</div>
-              {review.hits.map((h, i) => (
-                <div key={i} className="ed-hit">
-                  <div><b>段{h.paragraph}</b> <code>{h.rule}</code> {h.problem}</div>
-                  <div className="ed-snippet">「{h.snippet}…」</div>
-                  <div className="ed-suggestion">建议：{h.suggestion}</div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="ed-section"><div className="ed-ok">✅ 意见清单：无命中段落</div></div>
-          )}
-          <div className="ed-section">
-            <div className="ed-section-title">🧾 核验记录区（{review.verified.length} 段无命中）</div>
-            <div className="ed-stat">段 {review.verified.join("、") || "—"}{review.note ? ` · AI 说明：${review.note}` : ""}</div>
-          </div>
-        </div>
-      )}
-
-      {/* ===== M3 润色对比 ===== */}
-      {polish && (
-        <div className="ed-panel">
-          <div className="ed-panel-head"><span>✨ 润色对比</span><span className="ed-stat">{polish.note}</span></div>
-          <div className="ed-compare">
-            <div className="ed-compare-col">
-              <div className="ed-compare-title">原文</div>
-              <div className="ed-compare-body" dangerouslySetInnerHTML={{ __html: polish.original }} />
-            </div>
-            <div className="ed-compare-col">
-              <div className="ed-compare-title">润色后</div>
-              <div className="ed-compare-body" dangerouslySetInnerHTML={{ __html: polish.polished }} />
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+      {/* ===== M3 润色对照（单栏：原文 + 删除线/绿底标改动） ===== */}
+      {polish && polishDiff && (
+        <div className="ed-panel" ref={polishPanelRef}>
+          <div className="ed-panel-head"><span>✨ 润色对照</span><span className="ed-stat">{polish.note}</span></div>
+          <PolishDiff result={polishDiff} />
+          <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center" }}>
             <button className="btn sm primary" onClick={() => void applyPolish()}>✓ 应用润色</button>
             <button className="btn sm" onClick={() => setPolish(null)}>放弃</button>
+            <span className="ed-stat">应用后才会写入本章正文；编辑器里的内容在应用前不变。</span>
           </div>
         </div>
       )}

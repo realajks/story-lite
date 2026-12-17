@@ -18,6 +18,10 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
   const { name } = await params;
   if (!isSkill(name)) return NextResponse.json({ error: "未知 skill" }, { status: 404 });
   const body = z.object({ content: z.string().min(1) }).parse(await req.json());
-  saveSkill(name, body.content);
-  return NextResponse.json({ ok: true, name });
+  try {
+    saveSkill(name, body.content);
+    return NextResponse.json({ ok: true, name });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 400 });
+  }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 interface Rel { id?: string; name?: string; note: string; }
 interface CharEvent {
@@ -10,6 +10,7 @@ interface CharEvent {
 interface Char {
   id: string; story_id: string; name: string; role: string;
   profile: string; relations: string; relations_list: Rel[]; notes: string;
+  dna?: string;
   story_events?: CharEvent[];
 }
 
@@ -18,25 +19,32 @@ interface Props {
   story: { title: string; genre: string; core_idea: string; ending: string };
 }
 
+interface CharForm {
+  name: string;
+  role: string;
+  profile: string;
+  notes: string;
+  dna: string;
+}
+
+const EMPTY_CHAR: CharForm = { name: "", role: "", profile: "", notes: "", dna: "" };
+
 type EditState = { mode: "new" } | { mode: "edit"; id: string } | null;
 
-const EMPTY = { name: "", role: "", profile: "", relations: "", notes: "" };
-
-
-// ===== 角色分栏（主角/反派/背景人物/配角）=====
+// ===== 角色分栏（主角/反派/常驻与配角/功能与背景）=====
 const ROLE_SECTIONS = [
   { key: "hero", title: "主角", icon: "👑" },
   { key: "villain", title: "反派", icon: "😈" },
-  { key: "bg", title: "背景人物", icon: "🌫️" },
-  { key: "support", title: "配角", icon: "👥" }
+  { key: "support", title: "常驻 / 配角", icon: "👥" },
+  { key: "bg", title: "功能 / 背景", icon: "🌫️" }
 ] as const;
 type SectionKey = (typeof ROLE_SECTIONS)[number]["key"];
 
 function roleKeyOf(role?: string): SectionKey {
   const r = (role || "").toLowerCase();
-  if (r.includes("主角")) return "hero";
-  if (r.includes("反派")) return "villain";
-  if (r.includes("配角")) return "support";
+  if (r.includes("主角") || r.includes("核心")) return "hero";
+  if (r.includes("反派") || r.includes("对手") || r.includes("敌")) return "villain";
+  if (r.includes("配角") || r.includes("常驻") || r.includes("导师") || r.includes("搭档") || r.includes("盟友") || r.includes("关键")) return "support";
   return "bg";
 }
 
@@ -170,6 +178,7 @@ function CharacterSection({ members, nameOf, incomingOf, onMove, onEdit, onRemov
         const sz = sizes[c.id] || {};
         const pc = pos?.p?.[c.id];
         const wc = pos?.w?.[c.id];
+        const hasDna = Boolean(c.dna);
         return (
           <div
             key={c.id}
@@ -196,6 +205,7 @@ function CharacterSection({ members, nameOf, incomingOf, onMove, onEdit, onRemov
               <span className="char-avatar">{c.name?.slice(0, 1) || "?"}</span>
               <span className="char-name">{c.name || "未命名"}</span>
               {c.role && <span className="sticker-tag">{c.role}</span>}
+              {hasDna && <span className="tag mode" title="已填角色 DNA（可选自由小传）">🧬 DNA</span>}
             </div>
             {c.profile && <div className="ed-snippet">{c.profile}</div>}
             {(c.relations_list.length > 0 || incoming.length > 0 || c.relations) && (
@@ -228,15 +238,14 @@ export default function CharactersPanel({ storyId, story }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [editState, setEditState] = useState<EditState>(null);
-  const [form, setForm] = useState(EMPTY);
-  const [relList, setRelList] = useState<Rel[]>([]); // 结构化关系（弹窗内编辑）
+  const [form, setForm] = useState<CharForm>(EMPTY_CHAR);
+  const [relList, setRelList] = useState<Rel[]>([]);
+  const [newRelTarget, setNewRelTarget] = useState("");
+  const [newRelNote, setNewRelNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [suggestions, setSuggestions] = useState<Char[]>([]);
   const [suggestNote, setSuggestNote] = useState("");
-  // 新增关系行输入
-  const [newRelTarget, setNewRelTarget] = useState("");
-  const [newRelNote, setNewRelNote] = useState("");
   // 故事经历：编辑单条
   const [evEdit, setEvEdit] = useState<{ id: string; draft: string } | null>(null);
   const [evBusy, setEvBusy] = useState(false);
@@ -269,14 +278,23 @@ export default function CharactersPanel({ storyId, story }: Props) {
     chars.filter((o) => o.relations_list.some((r) => r.id === cid)),
   [chars]);
 
-  const startNew = () => { setForm(EMPTY); setRelList([]); setError(""); setEditState({ mode: "new" }); };
+  const startNew = () => {
+    setForm({ ...EMPTY_CHAR });
+    setRelList([]);
+    setNewRelTarget("");
+    setNewRelNote("");
+    setError("");
+    setEditState({ mode: "new" });
+  };
   const startEdit = (c: Char) => {
-    setForm({ name: c.name, role: c.role, profile: c.profile, relations: c.relations, notes: c.notes });
-    setRelList((c.relations_list ?? []).map((r) => ({ id: r.id, note: r.note })));
+    setForm({ name: c.name ?? "", role: c.role ?? "", profile: c.profile ?? "", notes: c.notes ?? "", dna: c.dna ?? "" });
+    setRelList((c.relations_list ?? []).map((r) => ({ ...r })));
+    setNewRelTarget("");
+    setNewRelNote("");
     setError("");
     setEditState({ mode: "edit", id: c.id });
   };
-  const cancel = () => { setEditState(null); setSuggestions([]); setNewRelTarget(""); setNewRelNote(""); setEvEdit(null); setSuggestNote(""); };
+  const cancel = () => { setEditState(null); setSuggestions([]); setEvEdit(null); setSuggestNote(""); setRelList([]); setNewRelTarget(""); setNewRelNote(""); };
 
   const saveOrder = async (next: Char[]) => {
     try {
@@ -308,6 +326,15 @@ export default function CharactersPanel({ storyId, story }: Props) {
 
   const currentChar = editState?.mode === "edit" ? (chars.find((c) => c.id === editState.id) ?? null) : null;
   const events = (currentChar?.story_events ?? []).slice().sort((a, b) => a.chapter_no - b.chapter_no);
+  const editingSelfId = editState?.mode === "edit" ? editState.id : null;
+  const relCandidates = chars.filter((c) => c.id !== editingSelfId && !relList.some((r) => r.id === c.id));
+  const addRelRow = () => {
+    const id = newRelTarget;
+    if (!id || !newRelNote.trim()) return;
+    setRelList((list) => [...list.filter((r) => r.id !== id), { id, note: newRelNote.trim() }]);
+    setNewRelTarget("");
+    setNewRelNote("");
+  };
 
   const saveEvent = async () => {
     if (!editState || editState.mode !== "edit" || !evEdit) return;
@@ -342,7 +369,17 @@ export default function CharactersPanel({ storyId, story }: Props) {
     setSaving(true);
     setError("");
     try {
-      const payload = { name: form.name, role: form.role, profile: form.profile, notes: form.notes, relations_list: relList };
+      if (!form.name.trim()) throw new Error("姓名不能为空");
+      const payload = {
+        name: form.name.trim(),
+        role: form.role.trim(),
+        profile: form.profile.trim(),
+        notes: form.notes.trim(),
+        dna: form.dna.trim(),
+        relations_list: relList
+          .filter((r) => r.id && r.note.trim())
+          .map((r) => ({ ...r, note: r.note.trim() }))
+      };
       if (editState?.mode === "new") {
         const res = await fetch(`/api/characters/story/${storyId}`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
@@ -381,17 +418,15 @@ export default function CharactersPanel({ storyId, story }: Props) {
       if (!res.ok) throw new Error(data.error ?? "生成失败");
       setSuggestions((data.characters ?? []).map((c: Char) => ({ ...c, relations_list: c.relations_list ?? [] })));
       const chars = data.characters ?? [];
-      if (data.mode === "by_design") {
-        setSuggestNote("暂无已写正文，按故事设定生成（新建角色后写几章，再点这里会改为从正文解析新人物）。");
-      } else if (chars.length === 0) {
-        setSuggestNote(`最近 ${data.window ?? 0} 章里没有发现未建档的新人物。`);
+      if (chars.length === 0) {
+        setSuggestNote("按剧情概述与卷纲没有生成可用的角色建议，请检查剧情概述/卷纲是否已填写后重试。");
       } else {
-        let note = `已从最近 ${data.window ?? 0} 章正文解析出 ${chars.length} 个新人物（点击卡片加入）`;
+        let note = `按剧情概述与卷纲推演出 ${chars.length} 个角色（点击卡片加入）`;
         if ((data.skipped ?? []).length) note += `；跳过已有：${data.skipped.join("、")}`;
         setSuggestNote(note);
       }
       if ((data.suspects ?? []).length) {
-        setError(`⚠️ 疑似与已有卡同一人：${data.suspects.map((x: { name: string; maybe_same_as: string }) => `${x.name}≈${x.maybe_same_as}`).join("、")}（若要合并请改卡名）`);
+        setError(`⚠️ 疑似与已有角色同一人：${data.suspects.map((x: { name: string; maybe_same_as: string }) => `${x.name}≈${x.maybe_same_as}`).join("、")}（不会自动合并，若要合并请改卡名）`);
       }
     } catch (e) {
       setError((e as Error).message);
@@ -414,27 +449,15 @@ export default function CharactersPanel({ storyId, story }: Props) {
     }
     const res = await fetch(`/api/characters/story/${storyId}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: c.name, role: c.role, profile: c.profile, notes: c.notes, relations_list: rels })
+      body: JSON.stringify({
+        name: c.name, role: c.role, profile: c.profile, notes: c.notes, dna: c.dna, relations_list: rels
+      })
     });
     if (res.ok) {
       setSuggestions((s) => s.filter((x) => x.id !== c.id));
       await load();
     }
   };
-
-  const set = (k: keyof typeof EMPTY) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-    setForm((f) => ({ ...f, [k]: e.target.value }));
-
-  const addRelRow = () => {
-    const id = newRelTarget;
-    if (!id || !newRelNote.trim()) return;
-    setRelList((list) => [...list.filter((r) => r.id !== id), { id, note: newRelNote.trim() }]);
-    setNewRelTarget("");
-    setNewRelNote("");
-  };
-
-  const editingSelfId = editState?.mode === "edit" ? editState.id : null;
-  const relCandidates = chars.filter((c) => c.id !== editingSelfId && !relList.some((r) => r.id === c.id));
 
   const [closedSections, setClosedSections] = useState<Record<string, boolean>>({});
   const moveWithin = (fromId: string, toId: string) => {
@@ -475,28 +498,45 @@ export default function CharactersPanel({ storyId, story }: Props) {
         <button className="btn sm primary" onClick={startNew}>＋ 新增角色</button>
       </div>
       {error && <div className="notice error" style={{ marginBottom: 10 }}>{error}</div>}
+      {chars.length > 0 && !chars.some((c) => Boolean(c.dna)) && (
+        <div className="card-sub" style={{ marginBottom: 10 }}>
+          🧬 还没有角色填写「角色 DNA」（可选）。点角色卡「编辑」可写一段自由小传：来历、执念、秘密、底线、会怎么变，或任何你想让 AI 记住的东西；不写也能正常使用。规划与成章会读取同一份档案。
+        </div>
+      )}
 
       {/* 点击卡片或编辑按钮，弹窗修改 */}
       {editState && (
         <div className="modal-mask">
-          <div className="sticker-modal" style={{ width: 600, maxWidth: "94vw" }} onClick={(e) => e.stopPropagation()}>
-            <div className="sticker-modal-head">{editState.mode === "new" ? "＋ 新增角色" : `✏️ 编辑角色 · ${form.name || "未命名"}`}</div>
-            <div className="form-grid">
-              <label>姓名
-                <input className="ed-input" value={form.name} onChange={set("name")} placeholder="姓名" />
+          <div className="sticker-modal" style={{ width: 680, maxWidth: "94vw" }} onClick={(e) => e.stopPropagation()}>
+            <div className="sticker-modal-head">{editState.mode === "new" ? "＋ 新增角色" : `✏️ 编辑角色 · ${currentChar?.name || "未命名"}`}</div>
+            <div className="card-sub" style={{ fontSize: 12 }}>
+              姓名 / 定位（主角、常驻、反派、功能角色、背景，也可自由描述）/ 一句话（是谁 + 当下最想要或最怕什么）/ 人物特点与声线（性格、说话方式、压力下的小动作）分别编辑；角色 DNA 可选，只给主角、常驻或关键反派写，来历、执念、秘密、底线、变化自由写，不限格式，不写也能用。关系选择已建角色卡后填写关系说明。
+            </div>
+            {error && <div className="notice error" style={{ marginBottom: 8, fontSize: 12 }}>{error}</div>}
+            <div className="row">
+              <label className="field">
+                <span className="label">姓名</span>
+                <input className="ed-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="姓名" />
               </label>
-              <label>定位
-                <input className="ed-input" value={form.role} onChange={set("role")} placeholder="主角 / 配角 / 反派…" />
-              </label>
-              <label style={{ gridColumn: "1 / -1" }}>身份
-                <textarea className="ed-input" rows={3} value={form.profile} onChange={set("profile")} placeholder="一句话身份设定，含动机…" />
-              </label>
-              <label style={{ gridColumn: "1 / -1" }}>人物特点
-                <textarea className="ed-input" rows={2} value={form.notes} onChange={set("notes")} placeholder="性格 / 口头禅 / 习惯…" />
+              <label className="field">
+                <span className="label">定位</span>
+                <input className="ed-input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} placeholder="主角 / 配角 / 反派…" />
               </label>
             </div>
+            <label className="field">
+              <span className="label">一句话（是谁 + 当下最想要或最怕什么）</span>
+              <textarea className="ed-input" rows={3} value={form.profile} onChange={(e) => setForm({ ...form, profile: e.target.value })} placeholder="一句话身份设定，含动机…" />
+            </label>
+            <label className="field">
+              <span className="label">人物特点与声线</span>
+              <textarea className="ed-input" rows={3} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="性格 / 说话方式 / 压力下的小动作…" />
+            </label>
+            <label className="field">
+              <span className="label">角色 DNA（可选，自由文本）</span>
+              <textarea className="ed-input" rows={4} value={form.dna} onChange={(e) => setForm({ ...form, dna: e.target.value })} placeholder="来历、执念、秘密、底线、变化…，不写也能用" />
+            </label>
 
-            <div className="ed-section-title" style={{ marginTop: 12 }}>人物关系（选择已生成的角色卡）</div>
+            <div style={{ fontSize: 13, fontWeight: 600, margin: "12px 0 6px" }}>人物关系（选择已生成的角色卡）</div>
             <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 8 }}>
               {relList.length === 0 && <div className="ed-stat" style={{ padding: "4px 2px" }}>暂无结构化关系。</div>}
               {relList.map((r) => (
@@ -523,9 +563,9 @@ export default function CharactersPanel({ storyId, story }: Props) {
               )}
               {relCandidates.length === 0 && <div className="ed-stat" style={{ marginTop: 4 }}>没有可选角色（先新增其它角色卡，再来关联）。</div>}
             </div>
-            {form.relations && (
+            {currentChar?.relations && (
               <div className="ed-stat" style={{ marginTop: 8, fontSize: 12 }}>
-                原关系文本（历史数据，保留显示）：{form.relations}
+                原关系文本（历史数据，保留显示）：{currentChar.relations}
               </div>
             )}
 
@@ -586,6 +626,7 @@ export default function CharactersPanel({ storyId, story }: Props) {
                   <span className="char-avatar">{c.name?.slice(0, 1) || "?"}</span>
                   <span className="char-name">{c.name || "未命名"}</span>
                   {c.role && <span className="sticker-tag">{c.role}</span>}
+                  {Boolean(c.dna) && <span className="tag mode">🧬 DNA</span>}
                 </div>
                 {c.profile && <div className="ed-snippet">{c.profile}</div>}
                 {c.relations_list.length > 0 && (

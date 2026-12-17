@@ -112,7 +112,7 @@ export default function MaterialsStudioPanel({ storyId, onChanged }: { storyId: 
     <div>
       <h2 style={{ fontSize: 17, marginBottom: 6 }}>📥 资料起稿 · 分析工作台</h2>
       <div className="card-sub" style={{ fontSize: 12 }}>
-        上传/粘贴你已有的正文与设定 → AI 分层分析（每章小块扫描 + 全局整合）→ 确认落库。
+        上传/粘贴你已有的正文与设定 → AI 分层分析（每章小块扫描 + 全局整合）→ 确认落库。分析使用独立的「资料分析」工作流模型，可在 AI 设置中单独指定。
         正文会作为你的「已确定正文」（可继续修改/润色）；未收伏笔/风格要点会留存供续写参照。
       </div>
       {msg && <div className="notice error">{msg}</div>}

@@ -18,7 +18,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     const snapshot = buildOldSnapshot(storyId);
     const result = await withJob(
       { kind: "outline", storyId, label: "生成整书大纲", workflow: "planner", model: client.model },
-      () => generateOutline(client, storyId, { userIntent: body.userIntent })
+      (_update, signal) => generateOutline(client, storyId, { userIntent: body.userIntent, signal })
     );
     // AI 已成功产出新树 → 旧书卷章作废：便签提升/伏笔删/经历清
     const cleanup = cleanupForOutlineRegen(storyId, snapshot);

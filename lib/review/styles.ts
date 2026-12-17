@@ -1,18 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import { dataRoot, storyDir } from "../services/storage.js";
+import { dataRoot } from "../services/storage.js";
 
 /**
- * 三层文风库（设计文档 story-lite-style-system-design.md v0.1）
- *  ① 总文风库（模板工厂，不参与写作）：data/styles/templates/<名>.md + archive/
- *  ② 故事级模板副本：data/stories/<故事>/styles/<同名>.md（活动版无后缀）+ backup/<名>-vN.md
- *  ③ 章节级选择：读 ② 活动版注入 {{rules}}；学习写回 ②（先备份）
- * 命名：活动版 = <模板名>.md；备份 = <模板名>-vN.md（不出现在选择列表）
+ * 写作要求总库（唯一提示词来源）：data/styles/templates/<名>.md + archive/
+ * 各故事统一读取总库中选定的写作要求，不再维护故事级副本。
+ * 文风润色要求：按写作要求名配对（XX写作要求 → XX润色要求），独立保存在 data/styles/polish/<名>.md，供润色流程使用。
  */
 
-export const DEFAULT_STYLE = "默认文风";
+export const DEFAULT_STYLE = "默认写作要求";
+export const DEFAULT_POLISH_STYLE = "默认润色要求";
 
 const SEED_DIR = path.resolve(process.cwd(), "seeds/styles");
+const POLISH_SEED_DIR = path.resolve(process.cwd(), "seeds/styles/polish");
 
 // ===== 基础路径 =====
 
@@ -25,18 +25,34 @@ function templatesDir(): string {
 function templatesArchiveDir(): string {
   return path.join(templatesDir(), "archive");
 }
-function storyStylesDir(storyId: string): string | null {
-  const dir = storyDir(storyId);
-  return dir ? path.join(dir, "styles") : null;
+function polishTemplatesDir(): string {
+  return path.join(stylesRoot(), "polish");
 }
-
 function sanitizeName(name: string): string {
   const cleaned = String(name || "").replace(/[\\/:*?"<>|\u0000-\u001f\s]/g, "").trim();
   return cleaned || DEFAULT_STYLE;
 }
 
+function defaultFirst(names: string[], defaultName: string): string[] {
+  const rest = names.filter((n) => n !== defaultName).sort();
+  return names.includes(defaultName) ? [defaultName, ...rest] : rest;
+}
+
+/** 写作要求 `XX写作要求` 对应的润色要求名 `XX润色要求` */
+export function polishNameForStyle(styleName: string): string {
+  const name = sanitizeName(styleName || DEFAULT_STYLE);
+  if (name.endsWith("润色要求")) return name;
+  const base = name.endsWith("写作要求") ? name.slice(0, -4) : name;
+  return `${base}润色要求`;
+}
+
 function seedContent(name: string): string {
   const f = path.join(SEED_DIR, `${name}.md`);
+  return fs.existsSync(f) ? fs.readFileSync(f, "utf-8") : "";
+}
+
+function polishSeedContent(name: string): string {
+  const f = path.join(POLISH_SEED_DIR, `${name}.md`);
   return fs.existsSync(f) ? fs.readFileSync(f, "utf-8") : "";
 }
 
@@ -76,11 +92,11 @@ export function ensureTemplates(): void {
 
 export function listTemplates(): string[] {
   ensureTemplates();
-  return fs
+  const names = fs
     .readdirSync(templatesDir())
     .filter((f) => f.endsWith(".md"))
-    .map((f) => f.replace(/\.md$/, ""))
-    .sort();
+    .map((f) => f.replace(/\.md$/, ""));
+  return defaultFirst(names, DEFAULT_STYLE);
 }
 
 export function getTemplateContent(name: string): string {
@@ -104,212 +120,290 @@ export function createTemplate(name: string, baseName?: string): string {
   const src = baseName && baseName !== n ? path.join(templatesDir(), `${sanitizeName(baseName)}.md`) : null;
   const content = src && fs.existsSync(src) ? fs.readFileSync(src, "utf-8") : getTemplateContent(DEFAULT_STYLE);
   fs.writeFileSync(target, content, "utf-8");
+  ensurePolishTemplates();
+  const pname = polishNameForStyle(n);
+  const ptarget = path.join(polishTemplatesDir(), `${pname}.md`);
+  if (!fs.existsSync(ptarget)) {
+    const pbase = baseName && baseName !== n
+      ? path.join(polishTemplatesDir(), `${polishNameForStyle(baseName)}.md`)
+      : path.join(polishTemplatesDir(), `${DEFAULT_POLISH_STYLE}.md`);
+    const pcontent = fs.existsSync(pbase) ? fs.readFileSync(pbase, "utf-8") : getPolishTemplateContent(DEFAULT_POLISH_STYLE);
+    fs.writeFileSync(ptarget, pcontent, "utf-8");
+  }
   return n;
 }
 
 export function deleteTemplate(name: string): void {
   ensureTemplates();
   const n = sanitizeName(name);
-  if (n === DEFAULT_STYLE) throw new Error("默认文风是基础模板，不能删除");
+  if (n === DEFAULT_STYLE) throw new Error("默认写作要求是基础模板，不能删除");
   const f = path.join(templatesDir(), `${n}.md`);
   if (fs.existsSync(f)) fs.unlinkSync(f);
+  ensurePolishTemplates();
+  const pf = path.join(polishTemplatesDir(), `${polishNameForStyle(n)}.md`);
+  if (fs.existsSync(pf)) fs.unlinkSync(pf);
 }
 
 export function resetTemplate(name: string): string {
   ensureTemplates();
   const seed = seedContent(sanitizeName(name));
-  const f = path.join(templatesDir(), `${sanitizeName(name)}.md`);
+  const n = sanitizeName(name);
+  const f = path.join(templatesDir(), `${n}.md`);
   fs.writeFileSync(f, seed, "utf-8");
+  const pname = polishNameForStyle(n);
+  const pseed = polishSeedContent(pname);
+  if (pseed) {
+    ensurePolishTemplates();
+    fs.writeFileSync(path.join(polishTemplatesDir(), `${pname}.md`), pseed, "utf-8");
+  }
   return seed;
 }
 
-// ===== ② 故事级模板副本 =====
+// ===== 文风润色要求（按 XX写作要求 → XX润色要求 配对） =====
 
-/** 确保故事有 styles 目录；缺失时把总库全部模板整份复制（建故事/老故事首次访问） */
-export function ensureStoryStyles(storyId: string): void {
-  ensureTemplates();
-  const dir = storyStylesDir(storyId);
-  if (!dir) return;
+/** 初始化文风润色要求总库：只从 seeds/styles/polish 拷贝，不覆盖已有编辑 */
+export function ensurePolishTemplates(): void {
+  const dir = polishTemplatesDir();
   if (fs.existsSync(dir)) return;
   fs.mkdirSync(dir, { recursive: true });
-  for (const name of listTemplates()) {
-    const src = path.join(templatesDir(), `${name}.md`);
-    fs.copyFileSync(src, path.join(dir, `${name}.md`));
+  if (fs.existsSync(POLISH_SEED_DIR)) {
+    for (const f of fs.readdirSync(POLISH_SEED_DIR)) {
+      if (f.endsWith(".md")) fs.copyFileSync(path.join(POLISH_SEED_DIR, f), path.join(dir, f));
+    }
   }
 }
 
-export function listStoryStyles(storyId: string): string[] {
-  ensureStoryStyles(storyId);
-  const dir = storyStylesDir(storyId);
-  if (!dir) return [];
-  return fs
-    .readdirSync(dir)
+export function listPolishTemplates(): string[] {
+  ensurePolishTemplates();
+  const names = fs
+    .readdirSync(polishTemplatesDir())
     .filter((f) => f.endsWith(".md"))
-    .map((f) => f.replace(/\.md$/, ""))
-    .sort();
+    .map((f) => f.replace(/\.md$/, ""));
+  return defaultFirst(names, DEFAULT_POLISH_STYLE);
 }
 
-export function storyStylePath(storyId: string, name: string): string | null {
-  const dir = storyStylesDir(storyId);
-  return dir ? path.join(dir, `${sanitizeName(name)}.md`) : null;
+export function getPolishTemplateContent(name: string): string {
+  ensurePolishTemplates();
+  const f = path.join(polishTemplatesDir(), `${sanitizeName(name)}.md`);
+  if (fs.existsSync(f)) return fs.readFileSync(f, "utf-8");
+  return polishSeedContent(sanitizeName(name));
 }
 
-/** 补齐缺失：把总库中本故事还没有的模板复制过来（显式操作） */
-export function syncStoryStyles(storyId: string): string[] {
-  ensureStoryStyles(storyId);
-  const dir = storyStylesDir(storyId);
-  if (!dir) return [];
-  for (const name of listTemplates()) {
-    const target = path.join(dir, `${name}.md`);
-    if (!fs.existsSync(target)) {
-      fs.copyFileSync(path.join(templatesDir(), `${name}.md`), target);
-    }
-  }
-  return listStoryStyles(storyId);
+export function savePolishTemplate(name: string, content: string): void {
+  ensurePolishTemplates();
+  fs.writeFileSync(path.join(polishTemplatesDir(), `${sanitizeName(name)}.md`), content, "utf-8");
 }
 
-/** 总库 vs 故事副本：已存在副本中内容不一致的模板名（总库改过、故事还没拉到） */
-export function storyStyleDiffs(storyId: string): string[] {
-  ensureStoryStyles(storyId);
-  const dir = storyStylesDir(storyId);
-  if (!dir) return [];
-  const out: string[] = [];
-  for (const name of listTemplates()) {
-    const tpl = path.join(templatesDir(), `${name}.md`);
-    const copy = path.join(dir, `${name}.md`);
-    if (!fs.existsSync(tpl) || !fs.existsSync(copy)) continue;
-    if (fs.readFileSync(tpl, "utf-8") !== fs.readFileSync(copy, "utf-8")) out.push(name);
-  }
-  return out.sort();
+export function createPolishTemplate(name: string, baseName?: string): string {
+  ensurePolishTemplates();
+  const n = sanitizeName(name);
+  const target = path.join(polishTemplatesDir(), `${n}.md`);
+  if (fs.existsSync(target)) return n;
+  const base = baseName ? path.join(polishTemplatesDir(), `${sanitizeName(baseName)}.md`) : null;
+  const content = base && fs.existsSync(base)
+    ? fs.readFileSync(base, "utf-8")
+    : getPolishTemplateContent(DEFAULT_POLISH_STYLE);
+  fs.writeFileSync(target, content, "utf-8");
+  return n;
 }
 
-/**
- * 用总库内容覆盖故事副本（与「同步补齐」相反：更新已存在的副本）。
- * names 缺省 = 全部模板；返回 updated（被覆盖/新补）与 skipped（总库无此模板或内容已一致）。
- * ⚠️ 会覆盖故事副本上的本地修改/学习写回，调用方需确认。
- */
-export function pullStoryStyles(
-  storyId: string,
-  names?: string[]
-): { updated: string[]; skipped: string[] } {
-  ensureStoryStyles(storyId);
-  const dir = storyStylesDir(storyId);
-  if (!dir) return { updated: [], skipped: names ? [...names] : [] };
-  const wanted = names && names.length ? names.map(sanitizeName).filter(Boolean) : listTemplates();
-  const updated: string[] = [];
-  const skipped: string[] = [];
-  for (const name of wanted) {
-    const tpl = path.join(templatesDir(), `${name}.md`);
-    if (!fs.existsSync(tpl)) {
-      skipped.push(name);
-      continue;
-    }
-    const src = fs.readFileSync(tpl, "utf-8");
-    const copy = path.join(dir, `${name}.md`);
-    if (fs.existsSync(copy) && fs.readFileSync(copy, "utf-8") === src) {
-      skipped.push(name);
-      continue;
-    }
-    fs.writeFileSync(copy, src, "utf-8");
-    updated.push(name);
-  }
-  return { updated, skipped };
+export function deletePolishTemplate(name: string): void {
+  ensurePolishTemplates();
+  const n = sanitizeName(name);
+  if (n === DEFAULT_POLISH_STYLE) throw new Error("默认润色要求是基础模板，不能删除");
+  const f = path.join(polishTemplatesDir(), `${n}.md`);
+  if (fs.existsSync(f)) fs.unlinkSync(f);
 }
 
-/** 读故事某文风的活动版；故事缺该模板则从总库懒补齐 */
-export function readStoryStyle(storyId: string, name: string): string {
-  ensureStoryStyles(storyId);
-  const p = storyStylePath(storyId, name);
-  if (!p) return "";
-  if (!fs.existsSync(p)) {
-    // 懒补齐：总库有则复制；都没有回种子
-    const tpl = path.join(templatesDir(), `${sanitizeName(name)}.md`);
-    const seed = seedContent(sanitizeName(name));
-    if (fs.existsSync(tpl)) {
-      fs.copyFileSync(tpl, p);
-    } else if (seed) {
-      fs.writeFileSync(p, seed, "utf-8");
-    }
-  }
-  return fs.existsSync(p) ? fs.readFileSync(p, "utf-8") : "";
+/** 润色用文风要求：按当前写作要求名称取对应润色要求；没有配对时回落默认 */
+export function readActivePolishRules(styleName?: string, maxChars = 12000): string {
+  ensurePolishTemplates();
+  const name = polishNameForStyle(styleName || DEFAULT_STYLE);
+  const available = listPolishTemplates();
+  const picked = available.includes(name) ? name : DEFAULT_POLISH_STYLE;
+  return getPolishTemplateContent(picked).slice(0, maxChars);
 }
 
-/** 当前写作规则：故事活动模板（缺省 默认文风）；截断保护 */
-export function readActiveRules(storyId: string, styleName?: string, maxChars = 12000): string {
-  ensureStoryStyles(storyId);
+// ===== 当前写作规则 =====
+
+/** 当前写作规则：统一读取总库模板（缺省 默认写作要求）；截断保护 */
+export function readActiveRules(styleName?: string, maxChars = 12000): string {
   const name = sanitizeName(styleName || DEFAULT_STYLE);
-  const c = readStoryStyle(storyId, name);
-  return (c || getTemplateContent(name)).slice(0, maxChars);
+  const available = listTemplates();
+  return getTemplateContent(available.includes(name) ? name : DEFAULT_STYLE).slice(0, maxChars);
 }
 
-/** 备份故事活动版 → backup/<名>-vN.md（N = 现有备份最大 +1） */
-export function backupStoryStyle(storyId: string, name: string): string | null {
-  const dir = storyStylesDir(storyId);
-  const p = storyStylePath(storyId, name);
-  if (!dir || !p || !fs.existsSync(p)) return null;
-  const bakDir = path.join(dir, "backup");
-  fs.mkdirSync(bakDir, { recursive: true });
-  const safe = sanitizeName(name);
-  let maxN = 0;
-  for (const f of fs.readdirSync(bakDir)) {
-    const m = f.match(new RegExp(`^${safe}-v(\\d+)\\.md$`));
-    if (m) maxN = Math.max(maxN, Number(m[1]));
-  }
-  const n = maxN + 1;
-  const target = path.join(bakDir, `${safe}-v${n}.md`);
-  fs.copyFileSync(p, target);
-  return target;
+// ===== 成章用的写稿核心（极简模式）=====
+// 只给成章注入：通用写稿规则 + 例句/范例 + 当前章型相关段；自检、润色、量化指标和无关章型不进入初稿。
+
+const CHAPTER_TYPE_WORDS = ["开端", "铺垫", "推进", "过渡", "冲突", "转折", "高潮", "反转", "决战", "收尾"];
+const CHAPTER_TYPE_ALIASES: Record<string, string[]> = {
+  建置: ["开端", "铺垫"],
+  发展: ["推进"],
+  中点: ["转折"],
+  收束: ["收尾"]
+};
+const SKIP_STYLE_SECTION_RE = /自检|检查|验收|量化|指标|附录|润色|校订|修订|校验/;
+const CHAPTER_TYPE_SECTION_RE = /类型写法|按剧情点类型|按章型|细纲类型/;
+
+export interface CompactWriterStyleResult {
+  text: string;
+  sourceChars: number;
+  keptChars: number;
+  compacted: boolean;
+  clipped: boolean;
 }
 
-/** 故事文风的版本号 = backup 里最大 vN（无备份为 0） */
-export function storyStyleVersion(storyId: string, name: string): number {
-  const dir = storyStylesDir(storyId);
-  if (!dir) return 0;
-  const bakDir = path.join(dir, "backup");
-  if (!fs.existsSync(bakDir)) return 0;
-  const safe = sanitizeName(name);
-  let maxN = 0;
-  for (const f of fs.readdirSync(bakDir)) {
-    const m = f.match(new RegExp(`^${safe}-v(\\d+)\\.md$`));
-    if (m) maxN = Math.max(maxN, Number(m[1]));
+function typeWordsIn(text: string): string[] {
+  const s = String(text ?? "").replace(/\\/g, "");
+  const out = new Set<string>();
+  for (const t of CHAPTER_TYPE_WORDS) if (s.includes(t)) out.add(t);
+  for (const [alias, terms] of Object.entries(CHAPTER_TYPE_ALIASES)) {
+    if (s.includes(alias)) terms.forEach((t) => out.add(t));
   }
-  return maxN;
+  return [...out];
 }
 
-/** 把学习增量追加到故事活动版 */
-export function appendToStoryStyle(storyId: string, name: string, sectionText: string): void {
-  const p = storyStylePath(storyId, name);
-  if (!p) return;
-  ensureStoryStyles(storyId);
-  if (!fs.existsSync(p)) {
-    const tpl = path.join(templatesDir(), `${sanitizeName(name)}.md`);
-    if (fs.existsSync(tpl)) fs.copyFileSync(tpl, p);
+/** 从章纲属性/beat_role/事件功能里提取当前章型，用于只取对应文风段 */
+export function writerStyleHints(parts: (string | undefined | string[])[]): string[] {
+  const out = new Set<string>();
+  for (const p of parts) {
+    const list = Array.isArray(p) ? p : [p];
+    for (const item of list) {
+      if (!item) continue;
+      for (const t of typeWordsIn(String(item))) out.add(t);
+    }
   }
-  fs.appendFileSync(p, "\n" + sectionText, "utf-8");
+  return [...out];
 }
 
-/**
- * 手动保存故事级文风（覆盖活动版，仅本故事生效；总库与其他故事不受影响）。
- * 写入前自动把旧版备份为 backup/<名>-vN.md；内容与现版一致则不动。
- * 返回保存后的版本号（= backup 中最大 vN）。
- */
-export function saveStoryStyle(storyId: string, name: string, content: string): number {
-  ensureStoryStyles(storyId);
-  const p = storyStylePath(storyId, name);
-  if (!p) throw new Error("故事不存在");
-  const safe = sanitizeName(name);
-  if (!fs.existsSync(p)) {
-    const tpl = path.join(templatesDir(), `${safe}.md`);
-    const seed = seedContent(safe);
-    if (fs.existsSync(tpl)) fs.copyFileSync(tpl, p);
-    else if (seed) fs.writeFileSync(p, seed, "utf-8");
+function clipAtText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const cut = text.slice(0, maxChars);
+  const nl = cut.lastIndexOf("\n");
+  return (nl > maxChars * 0.55 ? cut.slice(0, nl) : cut).trimEnd();
+}
+
+function compactTypeBlock(block: string, hints: string[]): { text: string; changed: boolean } {
+  const lines = block.split("\n");
+  const firstSub = lines.findIndex((l) => /^###\s+/.test(l));
+  if (firstSub >= 0) {
+    const head = lines.slice(0, firstSub);
+    const subs: { title: string; lines: string[] }[] = [];
+    let cur: { title: string; lines: string[] } | null = null;
+    for (let i = firstSub; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^###\s+/.test(line)) {
+        if (cur) subs.push(cur);
+        cur = { title: line.replace(/^###\s+/, "").replace(/\\/g, ""), lines: [line] };
+      } else if (cur) {
+        cur.lines.push(line);
+      }
+    }
+    if (cur) subs.push(cur);
+    const typeSubs = subs.filter((s) => typeWordsIn(s.title).length > 0);
+    if (typeSubs.length > 0) {
+      const selected = hints.length > 0
+        ? subs.filter((s) => {
+            const ts = typeWordsIn(s.title);
+            return ts.length === 0 || ts.some((t) => hints.includes(t));
+          })
+        : subs;
+      const matchedTypes = selected.some((s) => typeWordsIn(s.title).some((t) => hints.includes(t)));
+      const chosen = hints.length > 0 && matchedTypes ? selected : subs;
+      return { text: [...head, ...chosen.flatMap((s) => s.lines)].join("\n").trim(), changed: true };
+    }
   }
-  const cur = fs.existsSync(p) ? fs.readFileSync(p, "utf-8") : "";
-  if (cur !== content) {
-    backupStoryStyle(storyId, name);
-    fs.writeFileSync(p, content, "utf-8");
+
+  // 表格式章型（v4/v5/v6）：保留表头，只留匹配章型的行
+  if (hints.length > 0 && block.split("\n").some((l) => /^\s*\|/.test(l))) {
+    const bLines = block.split("\n");
+    const out: string[] = [];
+    let i = 0;
+    let changed = false;
+    while (i < bLines.length) {
+      if (!/^\s*\|/.test(bLines[i])) {
+        out.push(bLines[i]);
+        i += 1;
+        continue;
+      }
+      const start = i;
+      while (i < bLines.length && /^\s*\|/.test(bLines[i])) i += 1;
+      const group = bLines.slice(start, i);
+      const dataStart = group.length >= 2 ? 2 : 0;
+      if (group.length >= 2) {
+        const data = group.slice(dataStart);
+        const selected = data.filter((row) => {
+          const first = (row.split("|")[1] ?? "").replace(/\*/g, "").trim();
+          return hints.some((h) => first.includes(h));
+        });
+        if (selected.length) {
+          out.push(group[0], group[1], ...selected);
+          changed = true;
+          continue;
+        }
+      }
+      out.push(...group);
+    }
+    if (changed) return { text: out.join("\n").trim(), changed: true };
   }
-  return storyStyleVersion(storyId, name);
+  return { text: block, changed: false };
+}
+
+/** 纯函数：压缩整篇文风模板（可单独测试）。 */
+export function compactWriterStyle(text: string, hints: string[], maxChars = 3000): CompactWriterStyleResult {
+  const src = String(text ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!src) return { text: "", sourceChars: 0, keptChars: 0, compacted: false, clipped: false };
+  const lines = src.split("\n");
+  const hasH2 = lines.some((l) => /^##\s+/.test(l));
+  let out = src;
+  if (hasH2) {
+    const preamble: string[] = [];
+    const blocks: string[] = [];
+    let cur: string[] = [];
+    let seenH2 = false;
+    for (const line of lines) {
+      if (/^##\s+/.test(line)) {
+        if (cur.length) blocks.push(cur.join("\n"));
+        cur = [line];
+        seenH2 = true;
+      } else if (seenH2) {
+        cur.push(line);
+      } else {
+        preamble.push(line);
+      }
+    }
+    if (cur.length) blocks.push(cur.join("\n"));
+    const kept: string[] = [];
+    for (const block of blocks) {
+      const title = block.split("\n")[0].replace(/^##\s+/, "").replace(/\\/g, "").trim();
+      if (SKIP_STYLE_SECTION_RE.test(title)) continue;
+      if (CHAPTER_TYPE_SECTION_RE.test(title)) {
+        kept.push(compactTypeBlock(block, hints).text);
+      } else {
+        kept.push(block);
+      }
+    }
+    out = [preamble.join("\n"), ...kept].join("\n\n").trim();
+  }
+  const clippedText = clipAtText(out, maxChars);
+  return {
+    text: clippedText,
+    sourceChars: src.length,
+    keptChars: clippedText.length,
+    compacted: clippedText !== src || clippedText.length < out.length,
+    clipped: clippedText.length < out.length
+  };
+}
+
+/** 成章用：先读当前总库写作要求，再按写稿核心裁剪。 */
+export function readWriterStyleRules(
+  styleName: string | undefined,
+  hints: string[],
+  maxChars = 3500
+): CompactWriterStyleResult {
+  const full = readActiveRules(styleName, 200000);
+  return compactWriterStyle(full, hints, maxChars);
 }
 
 /** 把学习提炼的规则格式化成增量章节文本 */

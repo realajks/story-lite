@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { clearChapterContent } from "@/lib/services/content";
-import { removeChapterEvents } from "@/lib/services/characters";
-import { removeChapterStorylineEventsMany } from "@/lib/services/storylines";
-import { purgePendingForeshadowsOfChapter } from "@/lib/services/foreshadow";
-import { getChapter, updateChapter } from "@/lib/services/outline";
+import { clearChapterForRewrite } from "@/lib/services/chapterRewrite";
+import { getChapter } from "@/lib/services/outline";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -12,14 +9,7 @@ export async function POST(_req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   if (!getChapter(id)) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
   try {
-    const r = clearChapterContent(id);
-    const ch = getChapter(id);
-    if (ch) {
-      try { removeChapterEvents(ch.story_id, id); } catch { /* 尽力而为 */ }
-      try { removeChapterStorylineEventsMany(ch.story_id, [id]); } catch { /* 尽力而为 */ }
-      try { purgePendingForeshadowsOfChapter(ch.story_id, id); } catch { /* 尽力而为 */ }
-      try { updateChapter(id, { prose_summary: "", digested_at: 0 }); } catch { /* 尽力而为 */ }
-    }
+    const r = clearChapterForRewrite(id);
     return NextResponse.json({ ok: true, cleared: r.cleared });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

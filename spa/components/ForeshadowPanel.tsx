@@ -185,7 +185,7 @@ export default function ForeshadowPanel({
       <h2 style={{ fontSize: 17, marginBottom: 6 }}>📌 伏笔管理</h2>
       <div className="card-sub" style={{ fontSize: 12 }}>
         伏笔在「细纲」环节声明与回收。这里按状态分区、卷章归类展示；内容只读（要改去对应章细纲）。
-        删除卷/章后未回收的伏笔会进入「搁置」——可恢复待回收，或在这里永久清理。
+        删除章节时，埋设于该章的伏笔会整条删除；其他伏笔中「呼应于该章」的呼应记录会一并删除（伏笔可能因此退回未收）。「搁置」用于手动暂存，可恢复或永久清理。
       </div>
       {msg && <div className="notice error">{msg}</div>}
 

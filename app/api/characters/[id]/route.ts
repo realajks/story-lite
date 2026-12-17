@@ -7,6 +7,7 @@ type Ctx = { params: Promise<{ id: string }> };
 const patchSchema = z.object({
   name: z.string().optional(), role: z.string().optional(),
   profile: z.string().optional(), relations: z.string().optional(), notes: z.string().optional(),
+  dna: z.string().optional(),
   relations_list: z.array(z.object({ id: z.string(), note: z.string() })).optional()
 });
 

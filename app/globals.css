@@ -427,6 +427,35 @@ button.btn.green:hover { background: #5fc48d; }
 .ed-compare-col { flex: 1; min-width: 0; }
 .ed-compare-title { font-size: 12px; color: var(--text-faint); margin-bottom: 4px; }
 .ed-compare-body { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; max-height: 40vh; overflow-y: auto; font-size: 14px; line-height: 1.8; background: var(--bg); }
+
+/* ===== 润色单栏对照（原文 + 删除线/绿底） ===== */
+.pd-legend {
+  display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+  font-size: 12px; color: var(--text-dim); margin-bottom: 8px;
+}
+.pd-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.pd-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; background: var(--bg); border: 1px solid var(--border); }
+.pd-legend-stat { margin-left: auto; color: var(--text-faint); }
+.pd-diff {
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 12px 16px; max-height: 52vh; overflow-y: auto;
+  font-size: 14.5px; line-height: 1.95; background: var(--bg);
+}
+.pd-block { margin: 0 0 0.6em; }
+.pd-block:last-child { margin-bottom: 0; }
+.pd-block-del { color: var(--text-faint); }
+.pd-empty { color: var(--text-faint); }
+.pd-del {
+  color: var(--red); background: var(--red-soft);
+  text-decoration: line-through; text-decoration-thickness: 1.5px;
+  border-radius: 2px; padding: 0 1px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+}
+.pd-ins {
+  color: var(--green); background: var(--green-soft);
+  text-decoration: none; border-radius: 2px; padding: 0 1px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+}
 .ed-input { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; font-size: 13px; }
 .ed-input:focus { outline: none; border-color: var(--accent); }
 
@@ -814,3 +843,40 @@ button.btn.green:hover { background: #5fc48d; }
 .chapter-page-body { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); padding: 16px 18px; max-height: calc(100vh - 300px); overflow-y: auto; line-height: 1.9; font-size: 15px; }
 .chapter-page-body:hover { border-color: var(--accent); }
 .chapter-page-body p { margin: 0 0 .7em; }
+
+/* ===== AI 工作指示条 / 中断按钮（2026-12-17） ===== */
+.job-chip .job-abort { flex-shrink: 0; }
+button.job-abort {
+  margin-left: 4px; flex-shrink: 0;
+  background: transparent; border: 1px solid var(--red); color: var(--red);
+  border-radius: 999px; padding: 1px 9px; font-size: 11px; cursor: pointer;
+}
+button.job-abort:hover { background: var(--red-soft); }
+button.job-abort:disabled { opacity: 0.6; cursor: default; }
+.job-abort-group { display: inline-flex; gap: 2px; }
+.job-chip .job-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+
+/* ===== AI 消耗日志（token 统计） ===== */
+.ailog-summary { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 12px; color: var(--text-dim); margin-bottom: 10px; }
+.ailog-summary b { color: var(--text); font-size: 14px; }
+.ailog-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.ailog-toolbar select, .ailog-toolbar input {
+  background: var(--bg-elev2); border: 1px solid var(--border); color: var(--text);
+  border-radius: var(--radius-sm); padding: 5px 8px; font-size: 12px;
+}
+.ailog-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ailog-table th, .ailog-table td {
+  text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.ailog-table th { color: var(--text-faint); font-weight: 500; white-space: nowrap; }
+.ailog-table td.num, .ailog-table th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ailog-table .fail { color: var(--red); }
+.ailog-table .ok { color: var(--green); }
+.ailog-table .sub { display: block; color: var(--text-faint); font-size: 11px; }
+.ailog-wrap { max-height: 380px; overflow-y: auto; }
+
+/* ===== 章节批量删除（2026-12-17） ===== */
+.batch-del-bar { padding: 6px 10px; border: 1px dashed var(--border); border-radius: var(--radius-sm); background: var(--bg-elev2); }
+.batch-del-bar input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; }
+.chapter-card input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; }

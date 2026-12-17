@@ -1,5 +1,7 @@
 import { storyDir, storyFile, writeJSON, readJSON, listStoryDirs } from "./storage.js";
 import { getStory } from "./story.js";
+import { getVolumes } from "./outline.js";
+import { listStorylines } from "./storylines.js";
 import { getFeatureMaxTokens } from "./settings.js";
 import { uid, now } from "../db/index.js";
 
@@ -20,10 +22,12 @@ export interface StoryCharacter {
   story_id: string;
   name: string;
   role: string;          // 主角/配角/反派/关键配角…
-  profile: string;       // 身份（一句话设定，含动机）
+  profile: string;       // 一句话（是谁 + 当下最想要/最怕什么）
   relations: string;     // 历史自由文本关系（旧数据/向下兼容；新关系走 relations_list）
   relations_list: CharRelation[]; // 结构化关系（新）
-  notes: string;         // 人物特点
+  notes: string;         // 人物特点与声线（性格、说话方式、压力下的小动作）
+  /** 角色 DNA（可选自由文本：来历、执念、秘密、底线、变化…；不限定字段） */
+  dna?: string;
   story_events?: StoryEvent[]; // 故事经历小传（模块D；读时缺省空）
   created_at: number;
   updated_at: number;
@@ -36,12 +40,56 @@ export interface CharacterInput {
   relations?: string;
   relations_list?: CharRelation[];
   notes?: string;
+  dna?: string;
 }
 
-/** 读取时归一化：老数据没有 relations_list 时补空数组 */
+/** 旧版 8 项 DNA 字段：只在读旧卡时迁移成一段自由文本；新卡不再写这些键 */
+interface LegacyDnaFields {
+  dna_origin?: string;
+  dna_desire?: string;
+  dna_fear?: string;
+  dna_thinking?: string;
+  dna_voice?: string;
+  dna_stress?: string;
+  dna_secret?: string;
+  dna_arc?: string;
+}
+const LEGACY_DNA_KEYS: (keyof LegacyDnaFields)[] = [
+  "dna_origin", "dna_desire", "dna_fear", "dna_thinking", "dna_voice", "dna_stress", "dna_secret", "dna_arc"
+];
+
+function legacyDnaToText(c: LegacyDnaFields): string {
+  const pairs: [string, string | undefined][] = [
+    ["童年与成因", c.dna_origin],
+    ["核心欲望", c.dna_desire],
+    ["核心恐惧", c.dna_fear],
+    ["思维模式", c.dna_thinking],
+    ["语言指纹", c.dna_voice],
+    ["压力反应", c.dna_stress],
+    ["秘密与自我欺骗", c.dna_secret],
+    ["底线与弧光", c.dna_arc]
+  ];
+  return pairs
+    .map(([label, v]) => {
+      const s = (v ?? "").trim();
+      return s ? `${label}：${s}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** 读取时归一化：老数据没有 relations_list 时补空数组；旧 8 项 DNA 合并成自由文本 */
 function normalizeChar<T extends Partial<StoryCharacter>>(c: T): T {
   if (c && !Array.isArray(c.relations_list)) {
     (c as StoryCharacter).relations_list = [];
+  }
+  if (c) {
+    const legacy = c as T & LegacyDnaFields;
+    if (!c.dna) {
+      const migrated = legacyDnaToText(legacy);
+      if (migrated) c.dna = migrated;
+    }
+    for (const k of LEGACY_DNA_KEYS) delete (legacy as Record<string, unknown>)[k];
   }
   return c;
 }
@@ -102,6 +150,7 @@ export function createCharacter(storyId: string, input: CharacterInput): StoryCh
     relations: input.relations ?? "",
     relations_list: validateRelations(storyId, null, input.relations_list),
     notes: input.notes ?? "",
+    dna: input.dna ?? "",
     created_at: t,
     updated_at: t
   };
@@ -131,6 +180,7 @@ export function updateCharacter(id: string, patch: CharacterInput): StoryCharact
       ? validateRelations(found.storyId, id, patch.relations_list)
       : list[idx].relations_list,
     notes: patch.notes ?? list[idx].notes,
+    dna: patch.dna ?? list[idx].dna,
     updated_at: now()
   };
   writeJSON(file, list);
@@ -155,34 +205,103 @@ export function deleteCharacter(id: string): boolean {
   return true;
 }
 
-/** AI 角色建议（copilot）：基于故事信息生成角色构想；同批角色间的关系用名字引用，创建后解析为卡 id */
+/**
+ * AI 角色建议（规划层）：从「剧情概述 + 卷纲」层面设计角色。
+ * 输入：故事剧情概述/story_brief、设定与红线、各卷卷名/卷主题/卷总纲/关键节点、
+ *      故事线（判断需要哪些角色）、已建档角色名单（避免重复、补空缺）。
+ * 输出：候选角色卡（不落库，前端点卡片才创建）；关系按名字引用（含已建档角色名），
+ *      入卡时再解析为卡 id。同批角色之间互引、指向已有角色的关系由前端按名字解析。
+ */
+export interface SuggestResult {
+  characters: StoryCharacter[];
+  suspects: { name: string; maybe_same_as: string }[];
+}
+
 export async function suggestCharacters(
   client: import("../ai/client.js").AIClient,
   storyId: string,
-  count: number
-): Promise<StoryCharacter[]> {
+  count: number,
+  opts: { signal?: AbortSignal } = {}
+): Promise<SuggestResult> {
   const story = getStory(storyId);
   if (!story) throw new Error("故事不存在");
+
+  // 已建档角色名单（避免重复、补空缺）
+  const existing = listCharacters(storyId);
+  const rosterNames = existing.map((c) => (c.name || "").trim()).filter(Boolean);
+
+  // 卷纲：卷名/主题/卷总纲/关键节点（规划层面的角色依据）
+  const vols = getVolumes(storyId).filter((v) => v.chapters.length > 0 || v.summary || v.theme || v.title);
+  const volumeBlock = vols.length
+    ? vols.map((v) => {
+        const beats = (v.synopsis_beats ?? []).slice(0, 10).map((b) => `  · ${b.seq}. ${b.title}${b.event ? `：${b.event}` : ""}${b.turn ? `（${b.turn}）` : ""}`).join("\n");
+        return [
+          `- 第 ${v.vol_no} 卷《${v.title || "未命名"}》`,
+          v.theme ? `  主题：${v.theme}` : "",
+          v.summary ? `  卷总纲：${v.summary.slice(0, 1200)}` : "",
+          beats ? `  关键节点：\n${beats}` : ""
+        ].filter(Boolean).join("\n");
+      }).join("\n")
+    : "（还没有卷纲）";
+
+  // 故事线：哪些角色在推什么线
+  const lines = listStorylines(storyId);
+  const lineBlock = lines.length
+    ? lines.map((l) => `- [${l.kind}] ${l.name}：${l.desc || "（无描述）"}${l.characters.length ? `　参与角色：${l.characters.join("、")}` : ""}${l.goal ? `　线目标：${l.goal}` : ""}`).join("\n")
+    : "（无故事线）";
+
   const messages = [
-    { role: "system" as const, content: "你是一位小说人物设定师。" },
+    { role: "system" as const, content: "你是一位小说人物设定师，按故事剧情与卷纲规划角色。" },
     {
       role: "user" as const,
-      content: `为下面的故事设计 ${count} 个角色（含主角/配角/反派），每个角色给出：name（姓名）、role（定位，主角/配角/反派等）、profile（身份：一句话设定，含动机）、relations_list（与同批其他角色的关系数组，每项：name=对方的姓名（必须与同批其它角色完全同名）、note=关系描述，如 死敌/青梅竹马；对方不在本批就不写）。
+      content: `请为下面的故事设计 ${count} 个角色（主角/配角/反派/功能角色），要贴合剧情概述与卷纲的走向。每个角色给出：
+- name（姓名）
+- role（定位，如 主角/常驻/反派/功能角色/背景）
+- profile（一句话：是谁 + 当下最想要或最怕什么）
+- notes（人物特点与声线：性格、说话方式、压力下的小动作）
+- dna（可选：一段角色 DNA/小传，写来历、执念、秘密、底线、会怎么变；只给重要角色写，没有可留空，自由写不限固定字段）
+- relations_list（与其他角色的关系数组，每项：name=对方姓名，note=关系描述，如 死敌/青梅竹马；可以指向已建档角色或本批其他角色，名字必须用确切姓名）
+
+要求：
+1. 以「剧情概述」和「卷纲」为主要依据设计角色：要让卷总纲里的事件有具体的人去推动、去承受代价。不要凭空堆设定。
+2. 已建档角色不要重复建议（名单在下面）；可以补充他们缺失的关系或功能位。
+3. 同批角色间的关系用名字互相引用，尽量给出；指向已建档角色的关系也用名字引用。
+4. 围绕卷纲的关键节点：谁推动、谁受冲击、谁在故事线里承担目标，优先给这些角色。
+5. 不要编造与剧情/卷纲无关的空洞角色。
+
+## 故事信息
 故事标题：${story.title ?? ""}
 题材：${story.genre ?? ""}
+风格基调：${story.style ?? ""}
 核心创意：${story.core_idea ?? ""}
-结尾设定：${story.ending ?? ""}
-只输出 JSON：{"characters":[{"name":"","role":"","profile":"","relations_list":[{"name":"","note":""}]}]}`
+结局设定：${story.ending ?? ""}
+剧情概述（作者构想的剧情走向）：
+${(story.story_brief ?? "").trim() || "（未填剧情概述，可按核心创意与卷纲设计）"}
+设定与红线：
+${(story.story_notes ?? "").trim() || "（无）"}
+分卷想法：
+${(story.volume_idea ?? "").trim() || "（无）"}
+
+## 已建档角色（不要重复建议；名字可被 relations_list 引用）
+${rosterNames.length ? rosterNames.join("、") : "（无）"}
+
+## 卷纲（卷名/主题/卷总纲/关键节点）
+${volumeBlock}
+
+## 故事线
+${lineBlock}
+
+只输出 JSON：{"characters":[{"name":"","role":"","profile":"","notes":"","dna":"","relations_list":[{"name":"","note":""}]}]}`
     }
   ];
   const result = await client.chatJSON<{
     characters?: {
-      name?: string; role?: string; profile?: string;
+      name?: string; role?: string; profile?: string; notes?: string; dna?: string;
       relations_list?: { name?: string; note?: string }[];
     }[];
-  }>(messages, { temperature: 0.8, maxTokens: getFeatureMaxTokens("characters") });
+  }>(messages, { temperature: 0.8, maxTokens: getFeatureMaxTokens("characters"), signal: opts.signal });
   const t = now();
-  const raw = result.characters ?? [];
+  const raw = (result.characters ?? []).slice(0, Math.max(1, Math.min(10, count)));
   const created = raw.map((c) => {
     const ch: StoryCharacter = {
       id: uid("ch"),
@@ -192,12 +311,27 @@ export async function suggestCharacters(
       profile: c.profile ?? "",
       relations: "",
       relations_list: [],
-      notes: "",
+      notes: c.notes ?? "",
+      dna: c.dna ?? "",
       created_at: t,
       updated_at: t
     };
     return ch;
   });
+  // 疑似同人提示：新建议的角色名与已建档角色名重复或互相包含（不自动合并，交由作者判断）
+  const existingNames = listCharacters(storyId).map((c) => (c.name || "").trim()).filter(Boolean);
+  const suspects: { name: string; maybe_same_as: string }[] = [];
+  for (const c of created) {
+    const n = (c.name || "").trim();
+    if (!n) continue;
+    for (const en of existingNames) {
+      if (!en || en === n) continue;
+      if (en.includes(n) || n.includes(en)) {
+        suspects.push({ name: n, maybe_same_as: en });
+        break;
+      }
+    }
+  }
   // 同批名字 → id（宽松匹配：忽略首尾空白；重名取第一个）
   const nameToId = new Map<string, string>();
   for (const c of created) {
@@ -216,7 +350,7 @@ export async function suggestCharacters(
     }
     me.relations_list = list;
   });
-  return created;
+  return { characters: created, suspects };
 }
 
 // ===== 故事经历小传（模块 D）=====
@@ -356,8 +490,25 @@ export function deleteStoryEvent(characterId: string, eventId: string): CharWith
   return c;
 }
 
-/** 规划层（卷纲/章纲/细纲）：全员档案 = 姓名/定位/身份/关系 + 近期经历（最近 8 条） */
-export function planningCharactersBlock(storyId: string, budget = 3000): string {
+/** 规划层（卷纲/章纲/细纲）：全员档案 = 姓名/定位/一句话/特点与声线/角色 DNA/关系 + 近期经历（最近 8 条） */
+/** 角色 DNA 的稳定写法：规划与成章共用同一份（一句话 + 特点与声线 + 可选自由 DNA） */
+function characterDnaText(c: StoryCharacter, maxLen = 1000): string {
+  const parts: [string, string | undefined, number][] = [
+    ["一句话", c.profile, 160],
+    ["人物特点与声线", c.notes, 240],
+    ["角色 DNA", c.dna, 800]
+  ];
+  const text = parts
+    .map(([label, v, limit]) => {
+      const s = truncText(v ?? "", limit);
+      return s ? `${label} ${s}` : "";
+    })
+    .filter(Boolean)
+    .join("；");
+  return text.slice(0, maxLen);
+}
+
+export function planningCharactersBlock(storyId: string, budget = 3200): string {
   const list = listCharacters(storyId);
   if (!list.length) return "";
   const nameOf = new Map(list.map((c) => [c.id, (c.name || "").trim()]));
@@ -368,8 +519,9 @@ export function planningCharactersBlock(storyId: string, budget = 3000): string 
       .map((r) => `${nameOf.get(r.id) || "?"}：${truncText(r.note, 60)}`)
       .join("、");
     const hist = truncText(c.relations, 80);
+    const dna = characterDnaText(c, 1000) || "（卡上未写人物 DNA）";
     const line =
-      `- ${c.name || "?"}（${c.role || "未定"}）：身份 ${truncText(c.profile, 120)}` +
+      `- ${c.name || "?"}（${c.role || "未定"}）：${dna}` +
       (rels ? `；关系 ${rels}` : "") +
       (hist ? `；旧备注 ${hist}` : "");
     const evs = [...ensureEvents(c as CharWithEvents)]
@@ -389,7 +541,12 @@ export function planningCharactersBlock(storyId: string, budget = 3000): string 
 }
 
 /** 成章层：按出场匹配（细纲剧情点+章节概要文本）返回 姓名/定位/习惯 + 近 3 章经历 */
-export function sceneCharactersBlock(storyId: string, haystack: string, budget = 2500): string {
+export function sceneCharactersBlock(
+  storyId: string,
+  haystack: string,
+  budget = 3000,
+  includeRecentEvents = true
+): string {
   const list = listCharacters(storyId);
   if (!list.length || !haystack) return "";
   const hit = list.filter((c) => {
@@ -400,13 +557,16 @@ export function sceneCharactersBlock(storyId: string, haystack: string, budget =
   const out: string[] = [];
   let used = 0;
   for (const c of hit) {
-    const recent = [...ensureEvents(c as CharWithEvents)]
-      .sort((a, b) => a.chapter_no - b.chapter_no || a.updated_at - b.updated_at)
-      .slice(-3)
-      .map((e) => `第${e.chapter_no}章：${truncText(e.summary, 70)}`)
-      .join("；");
+    const recent = includeRecentEvents
+      ? [...ensureEvents(c as CharWithEvents)]
+          .sort((a, b) => a.chapter_no - b.chapter_no || a.updated_at - b.updated_at)
+          .slice(-3)
+          .map((e) => `第${e.chapter_no}章：${truncText(e.summary, 70)}`)
+          .join("；")
+      : "";
+    const dna = characterDnaText(c, 1000) || "（卡上未写人物 DNA）";
     const line =
-      `- ${c.name || "?"}（${c.role || "未定"}）：${truncText(c.notes || "（卡上未写人物特点）", 400)}` +
+      `- ${c.name || "?"}（${c.role || "未定"}）：${dna}` +
       (recent ? `；近期经历 ${recent}` : "");
     out.push(line);
     used += line.length;
@@ -445,6 +605,7 @@ export interface TextCandidate {
   role: string;
   profile: string;
   notes: string;
+  dna?: string;
   relations_list: { name: string; note: string }[]; // 名称引用（建卡时解析为 id）
 }
 
@@ -500,10 +661,10 @@ export async function suggestCharactersFromText(
       role: "user" as const,
       content: `以下是某小说最近 ${window} 章已写正文。角色库现有名单（这些**不要**再建议，视为已建档）：\n${roster.length ? roster.join("、") : "（无）"}\n\n请从正文中找出**角色库还没有的新人物**并建档建议。规则：
 1. 只收录"像会持续出场的人"：有名字/有固定称谓、有多处对话或动作、或承担一定戏份。只出现一次的纯路人（如"一个店员""戴口罩的男人"）不建，除非对话有特色或明显重要。
-2. 每人生成：name（卡名，用正文里最正式的名字/称谓）、role（主角/配角/反派/关键配角，按该人物在文本中的功能判断）、profile（身份一句话，注明从哪些细节推断）、notes（人物特点：口头禅、习惯性动作、说话方式等，尽量引用原文的对话或动作）、relations_list（仅在能确认与名单内角色或本批其他新人的关系时填，name 必须用对方的确切姓名/称谓，note 简短）。
+2. 每人生成：name（卡名，用正文里最正式的名字/称谓）、role（定位，如 主角/常驻/反派/功能角色/背景，按该人物在文本中的功能判断）、profile（一句话：是谁 + 当下最想要或最怕什么，注明从哪些细节推断）、notes（人物特点与声线：性格、口头禅、习惯性动作、说话方式等，尽量引用原文的对话或动作）、dna（可选：只写正文有依据的来历/执念/秘密/底线/变化，写成一段自由小传；不能推断就留空，禁止编造）、relations_list（仅在能确认与名单内角色或本批其他新人的关系时填，name 必须用对方的确切姓名/称谓，note 简短）。
 3. suspects：若你怀疑正文某称谓与角色库某位是同一人（如"老钱"≈已建档"钱师傅"），放进 suspects。
 4. 最多 ${SUGGEST_MAX} 人，宁缺毋滥。
-\n${parts.join("\n\n")}\n\n只输出 JSON：{"characters":[{"name":"","role":"","profile":"","notes":"","relations_list":[{"name":"","note":""}]}],"suspects":[{"name":"正文称谓","maybe_same_as":"已建档卡名"}]}`
+\n${parts.join("\n\n")}\n\n只输出 JSON：{"characters":[{"name":"","role":"","profile":"","notes":"","dna":"","relations_list":[{"name":"","note":""}]}],"suspects":[{"name":"正文称谓","maybe_same_as":"已建档卡名"}]}`
     }
   ];
   const r = await client.chatJSON<{
@@ -529,6 +690,7 @@ export async function suggestCharactersFromText(
       role: (raw?.role ?? "").trim(),
       profile: (raw?.profile ?? "").trim(),
       notes: (raw?.notes ?? "").trim(),
+      dna: (raw?.dna ?? "").trim(),
       relations_list: (raw?.relations_list ?? [])
         .map((x) => ({ name: (x?.name ?? "").trim(), note: (x?.note ?? "").trim() }))
         .filter((x) => x.name && x.note)

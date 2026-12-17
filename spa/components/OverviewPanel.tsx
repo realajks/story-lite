@@ -19,11 +19,8 @@ export default function OverviewPanel({
 }) {
   const [generating, setGenerating] = useState(false);
   const jobs = useJobs();
-  const busyPlan = jobBusy(jobs, { storyId }); // 规划类任意任务在跑（整书大纲/卷章纲/细纲）
+  const busyPlan = jobBusy(jobs, { storyId }); // 规划类任意任务在跑（整书大纲/卷章目/细纲）
   const [msg, setMsg] = useState<{ kind: "info" | "error" | "success" | "warn"; text: string } | null>(null);
-  // 整书钩子表编辑
-  const [hooksEdit, setHooksEdit] = useState(false);
-  const [hooksDraft, setHooksDraft] = useState("");
   const [askOpen, setAskOpen] = useState(false);
   const [pendingIntent, setPendingIntent] = useState<string | undefined>(undefined);
   // 生成前问答总开关（默认开）；从设置读取，保存后其它页面即时反映
@@ -50,7 +47,7 @@ export default function OverviewPanel({
   const addVol = async () => {
     try {
       const r = await outlineApi.addVolume(storyId);
-      setMsg({ kind: "success", text: `已新增第 ${(r.volume as { vol_no: number }).vol_no} 卷（空卷）。进该卷填卷主题/总纲/字数/章数后点「生成章纲」。` });
+      setMsg({ kind: "success", text: `已新增第 ${(r.volume as { vol_no: number }).vol_no} 卷（空卷）。进该卷填卷主题/总纲/字数/章数后点「重生成卷章目」。` });
       await onChanged();
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
@@ -83,51 +80,24 @@ export default function OverviewPanel({
       )
     )
   );
-  const hooksText = typeof story.extra?.outline_hooks === "string" ? story.extra.outline_hooks.trim() : "";
-  const hooksLines = hooksText ? hooksText.split("\n").map((s) => s.trim()).filter(Boolean) : [];
-
   const generate = async () => {
     setGenerating(true);
     setMsg(null);
     try {
       const r = await outlineApi.generate(storyId, pendingIntent);
+      const res = r.result as { story_title?: string; volumes?: unknown[]; warnings?: string[] };
+      const warnings = Array.isArray(res.warnings) ? res.warnings : [];
       setMsg({
-        kind: "success",
-        text: `大纲生成完成：${(r.result as { story_title?: string })?.story_title ?? "故事"}。当前为草稿，可修改；未修改即视为同意。点击各卷可查看/修改总纲并重生成章节。`
+        kind: warnings.length ? "warn" : "success",
+        text:
+          `大纲生成完成：${res.story_title ?? "故事"}（${res.volumes?.length ?? 0} 卷，已细化各卷详细总纲并展开第一卷章目）。当前为草稿，可修改；未修改即视为同意。` +
+          (warnings.length ? `\n\n提醒：\n${warnings.map((w) => `· ${w}`).join("\n")}` : "")
       });
       await onChanged();
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
     } finally {
       setGenerating(false);
-    }
-  };
-
-  const openHooksEdit = () => {
-    const t = typeof story.extra?.outline_hooks === "string" ? story.extra.outline_hooks : "";
-    setHooksDraft(t);
-    setHooksEdit(true);
-  };
-
-  const saveHooks = async () => {
-    try {
-      await storyApi.update(storyId, { extra: { outline_hooks: hooksDraft.trim() } });
-      setHooksEdit(false);
-      setMsg({ kind: "success", text: "全书伏笔/钩子登记已更新。" });
-      await onChanged();
-    } catch (e) {
-      setMsg({ kind: "error", text: (e as Error).message });
-    }
-  };
-
-  const clearHooks = async () => {
-    if (!window.confirm("清空「全书伏笔 / 钩子登记」？\n\n只清掉这份整书级登记文本；细纲级的具体伏笔（📌伏笔 页）不受影响。")) return;
-    try {
-      await storyApi.update(storyId, { extra: { outline_hooks: "" } });
-      setMsg({ kind: "success", text: "已清空全书伏笔/钩子登记。" });
-      await onChanged();
-    } catch (e) {
-      setMsg({ kind: "error", text: (e as Error).message });
     }
   };
 
@@ -143,7 +113,7 @@ export default function OverviewPanel({
 
   return (
     <div>
-      {msg && <div className={`notice ${msg.kind}`}>{msg.text}</div>}
+      {msg && <div className={`notice ${msg.kind}`} style={{ whiteSpace: "pre-line" }}>{msg.text}</div>}
 
       <div className="card">
         <div className="card-title">
@@ -203,22 +173,6 @@ export default function OverviewPanel({
         </div>
       </div>
 
-      {hooksLines.length > 0 && (
-        <div className="card">
-          <div className="card-title">
-            📌 全书伏笔 / 钩子登记
-            <span className="badge faint">大纲生成时产出</span>
-            <span style={{ flex: 1 }} />
-            <button className="btn sm" title="编辑这份整书级登记文本" onClick={openHooksEdit}>✏️ 编辑</button>
-            <button className="btn sm danger" title="清空（只删这份登记文本，细纲伏笔不受影响）" onClick={() => void clearHooks()}>🗑 清空</button>
-          </div>
-          <div className="card-sub">这是 AI 规划大纲时的整书级伏笔路线图；每个伏笔在细纲层面是否埋设/回收，请到各章细纲与侧栏「📌 伏笔」查看。</div>
-          <ul style={{ paddingLeft: 20, fontSize: 13, lineHeight: 1.9 }}>
-            {hooksLines.map((h, i) => <li key={i}>{h}</li>)}
-          </ul>
-        </div>
-      )}
-
       {askOpen && (
         <PlanAskModal
           storyId={storyId}
@@ -233,37 +187,14 @@ export default function OverviewPanel({
         />
       )}
 
-      {hooksEdit && (
-        <div className="modal-mask">
-          <div className="sticker-modal" style={{ width: 640, maxWidth: "94vw" }} onClick={(e) => e.stopPropagation()}>
-            <div className="sticker-modal-head">✏️ 全书伏笔 / 钩子登记</div>
-            <div className="card-sub" style={{ fontSize: 12 }}>
-              一行一条；可自行改写/增删（例如：乔丹能否回到 1998——埋于第 1 卷，收于第 4 卷）。
-              具体到细纲的伏笔追踪请用侧栏「📌 伏笔」。
-            </div>
-            <textarea
-              className="ed-input sticker-modal-text"
-              rows={12}
-              value={hooksDraft}
-              onChange={(e) => setHooksDraft(e.target.value)}
-              placeholder={"每行一条伏笔 / 钩子登记…"}
-            />
-            <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
-              <button className="btn sm" onClick={() => setHooksEdit(false)}>取消</button>
-              <button className="btn sm primary" onClick={() => void saveHooks()}>保存</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {volumes.length === 0 && !generating && story.status !== "outlining" && (
         <div className="empty">
-          还没有大纲。点上方「生成大纲」，AI 会按结构架构输出卷结构与章节大纲（各卷章节可在卷内用「生成章纲」按卷总纲展开）。
+          还没有大纲。点上方「生成大纲」，AI 会输出卷结构与各卷详细总纲（2000–3500 字/卷），并展开第一卷章目；其余卷进卷点「重生成卷章目」按总纲展开。
         </div>
       )}
 
       {volumes.length === 0 && story.status === "outlining" && (
-        <div className="notice info"><span className="spinner" />AI 正在规划大纲（卷结构 → 第一卷章纲），请稍候…</div>
+        <div className="notice info"><span className="spinner" />AI 正在规划大纲（卷结构 → 各卷详细总纲 → 第一卷章目），约需 2–6 分钟（视卷数与模型），请稍候…</div>
       )}
 
       {volumes.length > 0 && (
@@ -282,19 +213,23 @@ export default function OverviewPanel({
                 <span className="badge faint">
                   第 {v.chapter_from}–{v.chapter_to} 章
                 </span>
+                <span className="badge faint" title="卷总纲字数：建议 2000–3500 字">总纲 {(v.summary ?? "").length} 字</span>
                 {v.chapters.length > 0 ? (
                   <span className={`badge ${v.status === "confirmed" ? "confirmed" : "draft"}`}>
                     {v.chapters.length} 章 · {v.status === "confirmed" ? "已确认" : "草稿"}
                   </span>
                 ) : (
-                  <span className="badge draft">粗略 · 未展开章节</span>
+                  <span className="badge draft">未展开章节</span>
+                )}
+                {(v.summary ?? "").length > 0 && (v.summary ?? "").length < 800 && (
+                  <span className="badge draft" style={{ color: "var(--accent)" }} title="总纲偏薄，进卷点「AI 生成卷总纲」细化">偏薄</span>
                 )}
                 <span style={{ flex: 1 }} />
                 <span style={{ fontSize: 12, color: "var(--text-faint)" }}>点击进入 →</span>
               </div>
               {v.theme && <div style={{ fontSize: 12, color: "var(--text-dim)", marginTop: 4 }}>卷主题：{v.theme}</div>}
               <div className="summary" style={{ marginTop: 6 }}>
-                {v.summary || "（暂无卷总纲，点击进入卷视图编辑）"}
+                {(v.summary ?? "").length > 240 ? `${v.summary.slice(0, 240)}…` : (v.summary || "（暂无卷总纲，点击进入卷视图生成或编辑）")}
               </div>
             </div>
           ))}

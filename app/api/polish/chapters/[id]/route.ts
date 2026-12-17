@@ -19,7 +19,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
     const result = await withJob(
       { kind: "polish", storyId: ch.story_id, chapterId: ch.id, label: `润色 · 第 ${ch.chapter_no} 章《${ch.title || "未命名"}》`, workflow: "polisher", model: client.model },
-      () => polishChapter(client, id, body.instruction, body.style)
+      (_update, signal) => polishChapter(client, id, body.instruction, body.style, signal)
     );
     return NextResponse.json(result);
   } catch (e) {

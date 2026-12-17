@@ -24,7 +24,7 @@ export async function POST(_req: NextRequest, { params }: Ctx) {
   const lines = listStorylines(storyId);
   if (lines.length === 0) return NextResponse.json({ error: "本故事还没有故事线，先去「🧵 故事线」面板建线（主线至少一条）" }, { status: 400 });
 
-  const client = resolveClientFor("learner");
+  const client = resolveClientFor("polisher");
   const ready = client.ready();
   if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
 
@@ -57,7 +57,7 @@ ${text.slice(0, 9000)}
 只输出 JSON：{"progress":[{"line_id":"sl_a","summary":"…"}],"note":"一句话说明（可选）"}`
         }
       ],
-      { temperature: 0.2, maxTokens: getFeatureMaxTokens("learner") }
+      { temperature: 0.2, maxTokens: getFeatureMaxTokens("polisher") }
     );
     const entries = (Array.isArray(r?.progress) ? r.progress : [])
       .filter((p) => p && typeof p.line_id === "string" && p.line_id && lines.some((s) => s.id === p.line_id))
