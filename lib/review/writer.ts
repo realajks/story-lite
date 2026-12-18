@@ -130,6 +130,7 @@ function sceneSpecBlock(brief: ChapterBrief): string[] {
     if (s.entrance) out.push(`- 入场画面：${s.entrance}（第一段从这里起）`);
     if (s.anchors.length) out.push(`- 锚点：${s.anchors.map((a, i) => `${["①", "②", "③", "④"][i] ?? "·"}${a}`).join(" ")}`);
     if (s.emotion) out.push(`- 情绪：${s.emotion}`);
+    if (s.transition_from_prev) out.push(`- 承接上一场：${s.transition_from_prev}`);
     if (s.exit) out.push(`- 出场画面：${s.exit}`);
   }
   return out;

@@ -19,19 +19,20 @@ export const PROVIDER_LABELS: Record<ProviderName, string> = {
 };
 
 /** 功能环节（温度/输出上限统一按工作流名做键，避免 detect/polish 与 UI 键错位的历史 bug） */
-export type FeatureName = "material" | "planner" | "writer" | "polisher" | "expander";
+export type FeatureName = "material" | "planner" | "writer" | "polisher" | "expander" | "storyReview";
 
 /** 工作流（每个工作流可指定不同大模型提供方） */
-export type WorkflowName = "material" | "planner" | "writer" | "polisher" | "expander";
+export type WorkflowName = "material" | "planner" | "writer" | "polisher" | "expander" | "storyReview";
 
-export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "writer", "polisher", "expander"];
+export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "writer", "polisher", "expander", "storyReview"];
 
 export const WORKFLOW_LABELS: Record<WorkflowName, string> = {
   material: "资料分析",
   planner: "规划",
   writer: "成章",
   polisher: "润色 / 定稿归纳",
-  expander: "扩写"
+  expander: "扩写",
+  storyReview: "文字与剧情复核"
 };
 
 /** 各功能环节默认温度（InkOS 经验：执行型低温保确定性，创作型高温） */
@@ -40,7 +41,8 @@ export const DEFAULT_PER_FEATURE: Record<FeatureName, number> = {
   planner: 0.7,
   writer: 0.7,
   polisher: 0.4,
-  expander: 0.7
+  expander: 0.7,
+  storyReview: 0.2
 };
 
 // ===== 思考模式（模型思考开关）=====
@@ -53,11 +55,11 @@ export const THINKING_MODE_LABELS: Record<ThinkingMode, string> = {
 };
 // ===== 输出上限（max_tokens）设置 =====
 // 推理型模型（deepseek-v4-flash 等）先大量推理再给正文：预算太小会被截断成空输出。
-// 五个工作流 + 两个非工作流 AI 调用（角色建议 / 便签标题）都可调；默认 = 此前代码里的经验值。
+// 六个工作流 + 两个非工作流 AI 调用（角色建议 / 便签标题）都可调；默认 = 此前代码里的经验值。
 export type BudgetKey = WorkflowName | "characters" | "summarize";
 
 export const BUDGET_KEYS: BudgetKey[] = [
-  "material", "planner", "writer", "polisher", "expander", "characters", "summarize"
+  "material", "planner", "writer", "polisher", "expander", "storyReview", "characters", "summarize"
 ];
 
 export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
@@ -66,6 +68,7 @@ export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
   writer: 32000,    // 成章（整章 + 推理；推理模型思维也占额度）
   polisher: 16000,  // 润色
   expander: 32000,  // 定向扩写（整章 + 推理）
+  storyReview: 32000, // 结构化文字与剧情复核报告（推理型模型的思考也占输出额度）
   characters: 8000, // 角色建议（AI 出 4-10 个角色）
   summarize: 64     // 便签标题（本就只要一句话）
 };
@@ -77,6 +80,7 @@ export const MAX_TOKEN_MIN: Record<BudgetKey, number> = {
   writer: 4096,
   polisher: 4096,
   expander: 4096,
+  storyReview: 4096,
   characters: 4096,
   summarize: 64
 };
@@ -315,7 +319,8 @@ export function settingsForClient(): Record<string, unknown> {
       planner: featMap.planner ?? DEFAULT_PER_FEATURE.planner,
       writer: featMap.writer ?? DEFAULT_PER_FEATURE.writer,
       polisher: featMap.polisher ?? DEFAULT_PER_FEATURE.polisher,
-      expander: featMap.expander ?? DEFAULT_PER_FEATURE.expander
+      expander: featMap.expander ?? DEFAULT_PER_FEATURE.expander,
+      storyReview: featMap.storyReview ?? DEFAULT_PER_FEATURE.storyReview
     },
     maxTokens,
     maxTokenDefaults: { ...DEFAULT_MAX_TOKENS },
@@ -331,7 +336,8 @@ export function settingsForClient(): Record<string, unknown> {
       planner: s.workflowEnabled?.planner !== false,
       writer: s.workflowEnabled?.writer !== false,
       polisher: s.workflowEnabled?.polisher !== false,
-      expander: s.workflowEnabled?.expander !== false
+      expander: s.workflowEnabled?.expander !== false,
+      storyReview: s.workflowEnabled?.storyReview !== false
     },
     // 生成前引导问答总开关（缺省开）
     planAsk: s.planAsk !== false,

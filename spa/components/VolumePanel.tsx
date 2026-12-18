@@ -15,6 +15,23 @@ interface VolumeFormValues {
   chapterCount: string;
 }
 
+interface BatchPreflightChapter {
+  chapter_id: string;
+  volume_no: number;
+  chapter_no: number;
+  title: string;
+  source: string;
+  blocked: boolean;
+  blocking: { code: string; field: string; message: string }[];
+  warnings: { code: string; field: string; message: string }[];
+}
+
+interface BatchPreflightResult {
+  chapters: BatchPreflightChapter[];
+  blocking_count: number;
+  warning_count: number;
+}
+
 function volumeFormFrom(v: Volume | undefined, includeRange: boolean): VolumeFormValues {
   return {
     title: v?.title ?? "",
@@ -59,6 +76,8 @@ export default function VolumePanel({
   const [batchStyles, setBatchStyles] = useState<string[]>([]);
   const [batchProviders, setBatchProviders] = useState<{ name: string; label: string }[]>([]);
   const [batchErr, setBatchErr] = useState("");
+  const [batchPreflight, setBatchPreflight] = useState<BatchPreflightResult | null>(null);
+  const [batchPreflightBusy, setBatchPreflightBusy] = useState(false);
   const [stopRequested, setStopRequested] = useState(false);
   const [saving, setSaving] = useState<"save" | "regen" | null>(null);
   /** 故事线（本卷聚焦线候选；null=未加载） */
@@ -180,6 +199,7 @@ export default function VolumePanel({
   /** 打开批量成章弹层：起始章默认本卷第一章 */
   const openBatch = () => {
     setBatchForm((f) => ({ ...f, startId: chapters[0]?.id ?? "", style: story.default_style ?? "" }));
+    setBatchPreflight(null);
     setBatchOpen(true);
     // 文风与成章模型：与单章编辑器同一套数据源
     void fetch("/api/styles/templates").then((r) => r.json())
@@ -197,7 +217,7 @@ export default function VolumePanel({
   };
 
   /** 批量生成正文：请求会等到整批结束；期间顶部指示条显示「正在生成第 X 章正文（i/N）」 */
-  const runBatch = async () => {
+  const startBatch = async () => {
     const n = Math.round(Number(batchForm.count));
     if (!batchForm.startId) { setMsg({ kind: "error", text: "请选择起始章。" }); return; }
     if (!Number.isFinite(n) || n < 1 || n > 50) { setMsg({ kind: "error", text: "生成章数需为 1–50 的整数。" }); return; }
@@ -263,6 +283,38 @@ export default function VolumePanel({
       });
     } finally {
       setBatchBusy(false);
+    }
+  };
+
+  /** 批量前规则检查；有阻断/提醒时先展示，再由作者决定继续 */
+  const runBatch = async () => {
+    const n = Math.round(Number(batchForm.count));
+    if (!batchForm.startId) { setMsg({ kind: "error", text: "请选择起始章。" }); return; }
+    if (!Number.isFinite(n) || n < 1 || n > 50) { setMsg({ kind: "error", text: "生成章数需为 1–50 的整数。" }); return; }
+    setBatchPreflightBusy(true);
+    setBatchErr("");
+    try {
+      const res = await fetch("/api/writer/batch/preflight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storyId: story.id,
+          startChapterId: batchForm.startId,
+          count: n,
+          skipExisting: batchForm.skipExisting
+        })
+      });
+      const data = await res.json().catch(() => ({})) as BatchPreflightResult & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? "批量写前检查失败");
+      if ((data.blocking_count ?? 0) > 0 || (data.warning_count ?? 0) > 0) {
+        setBatchPreflight(data);
+        return;
+      }
+      await startBatch();
+    } catch (e) {
+      setBatchErr((e as Error).message);
+    } finally {
+      setBatchPreflightBusy(false);
     }
   };
 
@@ -458,7 +510,7 @@ export default function VolumePanel({
 
       {synthOpen && (
         <div style={{ position: "fixed", inset: 0, background: "var(--modal-mask)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }}>
-          <div className="card" style={{ width: 640, maxWidth: "94vw" }}>
+          <div className="card" style={{ width: 640, maxWidth: "94vw", maxHeight: "90vh", overflowY: "auto" }}>
             <div className="card-title">🧠 AI 生成卷总纲 · 第 {vol.vol_no} 卷《{vol.title || "未命名"}》</div>
             <div className="card-sub">
               会按故事设定、上一卷既成事实、本卷主题与故事线，写一版 2000–3500 字的详细剧情梗概（含 8–15 个关键节点）。
@@ -773,7 +825,7 @@ export default function VolumePanel({
       {/* 批量生成正文弹层 */}
       {batchOpen && (
         <div style={{ position: "fixed", inset: 0, background: "var(--modal-mask)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }}>
-          <div className="card" style={{ width: 640, maxWidth: "94vw" }}>
+          <div className="card" style={{ width: 640, maxWidth: "94vw", maxHeight: "90vh", overflowY: "auto" }}>
             <div className="card-title">🖊 批量生成正文 · 第 {vol.vol_no} 卷</div>
             <div className="card-sub">
               从起始章开始，按「卷→章」顺序连续生成 N 章正文（本卷不够会续到下一卷）。每章约 1–3 分钟；顶部指示条会显示「正在生成第 X 章正文（i/N）」。
@@ -854,9 +906,51 @@ export default function VolumePanel({
             )}
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
               <button className="btn" onClick={() => setBatchOpen(false)}>{batchBusy ? "关闭（后台继续）" : "取消"}</button>
-              <button className="btn primary" onClick={() => void runBatch()} disabled={batchBusy || batchRunning}>
-                {batchBusy ? "批量生成中…" : `开始生成 ${batchForm.count || 0} 章`}
+              <button className="btn primary" onClick={() => void runBatch()} disabled={batchBusy || batchRunning || batchPreflightBusy}>
+                {batchBusy ? "批量生成中…" : batchPreflightBusy ? "写前检查中…" : `开始生成 ${batchForm.count || 0} 章`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 批量写前检查结果 */}
+      {batchPreflight && (
+        <div className="modal-mask">
+          <div className="sticker-modal pp-edit-modal" style={{ width: 780, maxWidth: "96vw" }}>
+            <div className="sticker-modal-head">🧭 批量写前检查 · {batchPreflight.chapters.length} 章</div>
+            <div className="pp-edit-body">
+              {batchPreflight.blocking_count > 0 ? (
+                <div className="notice error" style={{ marginBottom: 10 }}>
+                  有 {batchPreflight.blocking_count} 章缺少可用正文依据，不能开始。请先补对应章节的概要/分镜/细纲后重试。
+                </div>
+              ) : (
+                <div className="notice warn" style={{ marginBottom: 10 }}>
+                  共 {batchPreflight.warning_count} 条提醒。可以返回修改，也可以确认继续（仍会按章节顺序生成）。
+                </div>
+              )}
+              {batchPreflight.chapters.map((c) => (
+                <div key={c.chapter_id} className="card" style={{ padding: "8px 10px", marginBottom: 8, background: "transparent" }}>
+                  <div style={{ fontWeight: 600 }}>
+                    第 {c.chapter_no} 章《{c.title}》 · {c.source}
+                    {c.blocked && <span style={{ color: "var(--danger, #c33)", marginLeft: 8 }}>阻断</span>}
+                    {!c.blocked && c.warnings.length > 0 && <span style={{ color: "var(--warning, #a66a00)", marginLeft: 8 }}>{c.warnings.length} 条提醒</span>}
+                  </div>
+                  {c.blocking.map((x, i) => (
+                    <div key={`b-${i}`} style={{ color: "var(--danger, #c33)", fontSize: 13, marginTop: 4 }}>阻断 · {x.field}：{x.message}</div>
+                  ))}
+                  {c.warnings.slice(0, 6).map((x, i) => (
+                    <div key={`w-${i}`} style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 3 }}>提醒 · {x.field}：{x.message}</div>
+                  ))}
+                  {c.warnings.length > 6 && <div style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 2 }}>另有 {c.warnings.length - 6} 条提醒，建议先返回修改或在单章写前检查中查看。</div>}
+                </div>
+              ))}
+            </div>
+            <div className="pp-edit-foot" style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button className="btn sm" onClick={() => setBatchPreflight(null)}>返回修改</button>
+              {batchPreflight.blocking_count === 0 && (
+                <button className="btn sm primary" onClick={() => { setBatchPreflight(null); void startBatch(); }}>仍然继续</button>
+              )}
             </div>
           </div>
         </div>
@@ -865,7 +959,7 @@ export default function VolumePanel({
       {/* 新建章节弹层 */}
       {createOpen && (
         <div style={{ position: "fixed", inset: 0, background: "var(--modal-mask)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }}>
-          <div className="card" style={{ width: 680, maxWidth: "92vw" }}>
+          <div className="card" style={{ width: 680, maxWidth: "92vw", maxHeight: "90vh", overflowY: "auto" }}>
             <div className="card-title">＋ 手动新建章节 · 第 {vol.vol_no} 卷</div>
             <div className="card-sub">章号将自动接在当前最大章号之后；创建后可立即进入正文编辑。</div>
             <ChapterFormFields
@@ -899,7 +993,7 @@ export default function VolumePanel({
       {/* 编辑章弹层 */}
       {editingChapter && (
         <div style={{ position: "fixed", inset: 0, background: "var(--modal-mask)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }}>
-          <div className="card" style={{ width: 680, maxWidth: "92vw" }}>
+          <div className="card" style={{ width: 680, maxWidth: "92vw", maxHeight: "90vh", overflowY: "auto" }}>
             <div className="card-title">编辑章节 · 第 {editingChapter.chapter_no} 章</div>
             <ChapterFormFields
               value={editForm}

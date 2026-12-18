@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dataRoot } from "../services/storage.js";
+import { extractStyleTagRules } from "./styleTags.js";
 
 /**
  * 写作要求总库（唯一提示词来源）：data/styles/templates/<名>.md + archive/
@@ -252,6 +253,8 @@ export interface CompactWriterStyleResult {
   keptChars: number;
   compacted: boolean;
   clipped: boolean;
+  /** 写作要求里「## 分镜标签写作要求」的解析结果（不进入 text，按镜注入） */
+  tagRules: Record<string, string>;
 }
 
 function typeWordsIn(text: string): string[] {
@@ -352,8 +355,10 @@ function compactTypeBlock(block: string, hints: string[]): { text: string; chang
 
 /** 纯函数：压缩整篇文风模板（可单独测试）。 */
 export function compactWriterStyle(text: string, hints: string[], maxChars = 3000): CompactWriterStyleResult {
-  const src = String(text ?? "").replace(/\r\n?/g, "\n").trim();
-  if (!src) return { text: "", sourceChars: 0, keptChars: 0, compacted: false, clipped: false };
+  const rawText = String(text ?? "").replace(/\r\n?/g, "\n");
+  const tagInfo = extractStyleTagRules(rawText);
+  const src = tagInfo.cleanText.trim();
+  if (!src) return { text: "", sourceChars: 0, keptChars: 0, compacted: false, clipped: false, tagRules: tagInfo.rules };
   const lines = src.split("\n");
   const hasH2 = lines.some((l) => /^##\s+/.test(l));
   let out = src;
@@ -392,7 +397,8 @@ export function compactWriterStyle(text: string, hints: string[], maxChars = 300
     sourceChars: src.length,
     keptChars: clippedText.length,
     compacted: clippedText !== src || clippedText.length < out.length,
-    clipped: clippedText.length < out.length
+    clipped: clippedText.length < out.length,
+    tagRules: tagInfo.rules
   };
 }
 

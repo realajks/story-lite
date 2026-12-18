@@ -90,6 +90,8 @@ export interface ChapterBriefScene {
   emotion: string;
   /** 出场画面/停在哪 */
   exit: string;
+  /** 承接上一场：上一场留下的结果/问题/物件/情绪 -> 如何触发进入本场（可选；第一场为空） */
+  transition_from_prev?: string;
   /** 实写（dramatize）或虚写带过（summary） */
   mode: "dramatize" | "summary";
   /** 参考字数（不参与成章分配） */
@@ -234,6 +236,7 @@ function normalizeScenes(raw: unknown, acts: ChapterBrief["acts"]): ChapterBrief
         anchors: briefStrList(o.anchors, 4, 120),
         emotion: briefStr(o.emotion, 200),
         exit: briefStr(o.exit, 300),
+        transition_from_prev: briefStr(o.transition_from_prev, 500) || undefined,
         mode: (o.mode === "summary" ? "summary" : "dramatize") as "summary" | "dramatize",
         words: Number.isFinite(words) && words > 0 ? Math.round(words) : undefined
       };

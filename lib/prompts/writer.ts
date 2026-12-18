@@ -35,6 +35,7 @@ export function writerPrompt(input: WriterPromptInput): string {
     emotion_section: "",
     story_notes_section: section("全书设定与红线（最高优先级，任何情节都不得违背）", input.storyNotes),
     volume_section: "",
+    brief_section: "",
     plan_section: section("本章章纲", input.summary),
     events_section: section("本章事件表（全部必须发生；按场写，不要按事件顺序报幕）", input.points),
     prev_tail_section: section("上一章结尾（衔接用，不要复述）", input.prevTail),

@@ -412,8 +412,9 @@ export class AIClient {
     return full;
   }
 
-  /** 请求结构化 JSON 输出：附带指令要求模型只返回 JSON，并尝试提取首个 {...} 块 */
-  async chatJSON<T>(messages: ChatMessage[], opts: ChatOptions = {}): Promise<T> {
+  /** 请求结构化 JSON 输出：附带指令要求模型只返回 JSON，并尝试提取首个 {...} 块。
+   *  onRaw 可选：每次模型原始返回都会回调一次（含自动重试），供失败诊断保存原文。 */
+  async chatJSON<T>(messages: ChatMessage[], opts: ChatOptions = {}, onRaw?: (raw: string) => void): Promise<T> {
     const jsonMessages: ChatMessage[] = [
       ...messages,
       {
@@ -431,22 +432,34 @@ export class AIClient {
 
     let budget = budgetFor;
     let raw = "";
-    let parsed: { ok: true; value: T } | { ok: false };
+    let parsed: { ok: true; value: T } | { ok: false } = { ok: false };
     try {
       raw = await tryOnce(budget);
+      onRaw?.(raw);
       parsed = tryExtractJSON<T>(raw);
       if (!parsed.ok) {
         const doubled = Math.min(budget * 2, 65536);
         if (doubled > budget) {
           budget = doubled;
           raw = await tryOnce(budget);
+          onRaw?.(raw);
           parsed = tryExtractJSON<T>(raw);
         }
       }
     } catch (e) {
       // 中断（用户点「工作中断」）属于正常取消：把错误信息改为可读中文，向上层透传
       if ((e as Error).name === "AbortError") throw new Error("已中断：用户取消了本次生成");
-      throw e;
+      const message = (e as Error).message || "";
+      const doubled = Math.min(budget * 2, 65536);
+      if (doubled > budget && /AI 响应为空|finish_reason=length|未返回任何内容/.test(message)) {
+        // 推理型模型可能把预算全花在思考上导致 content 为空；按注释承诺翻倍重试一次
+        budget = doubled;
+        raw = await tryOnce(budget);
+        onRaw?.(raw);
+        parsed = tryExtractJSON<T>(raw);
+      } else {
+        throw e;
+      }
     }
     if (parsed.ok) return parsed.value;
     if (!raw || !raw.trim()) {

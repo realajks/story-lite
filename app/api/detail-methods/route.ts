@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { listMethods, createMethod, DEFAULT_METHOD } from "@/lib/services/detailMethods";
+import { listMethods, createMethod, methodConfigs, DEFAULT_METHOD } from "@/lib/services/detailMethods";
 
 export async function GET() {
-  return NextResponse.json({ methods: listMethods(), defaultMethod: DEFAULT_METHOD });
+  return NextResponse.json({ methods: listMethods(), defaultMethod: DEFAULT_METHOD, configs: methodConfigs() });
 }
 
 export async function POST(req: NextRequest) {

@@ -22,6 +22,8 @@ export type JobKind =
   | "detail"         // 细纲生成
   | "chapter_analyze" // 章设定分析（剧情概要 → 属性/情绪/结构字段，只读建议）
   | "character_suggest" // AI 建议角色（剧情概述+卷纲 → 角色候选卡，不落库）
+  | "storyboard"      // 章节分镜细纲（微观剧情分镜）
+  | "story_review"    // 成稿剧情与叙事复核（只读报告）
   | "writer"         // 成章（流式）
   | "polish"         // 润色
   | "notes"          // 便签总结
@@ -35,7 +37,7 @@ export interface JobInfo {
   chapterId?: string;
   /** 人类可读：正在做什么（如 生成第 1 卷《赘婿篇》章纲） */
   label: string;
-  /** 工作流键（material/planner/writer/polisher/expander），决定用哪个模型配置 */
+  /** 工作流键（material/planner/writer/polisher/expander/storyReview），决定用哪个模型配置 */
   workflow: string;
   /** 实际模型名（如 deepseek-v4-flash） */
   model: string;
@@ -46,7 +48,8 @@ export interface JobInfo {
   aborting?: boolean;
 }
 
-const PLAN_KINDS: JobKind[] = ["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "design_import", "chapter_analyze", "character_suggest"];
+const PLAN_KINDS: JobKind[] = ["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "design_import", "chapter_analyze", "character_suggest", "storyboard"];
+const REVIEW_CONFLICT_KINDS = new Set<JobKind>(["writer", "polish", "story_review"]);
 
 const jobs = new Map<string, JobInfo>();
 /** 批量成章的停止请求（按 storyId：当前章写完后停止，不打断正在生成的章） */
@@ -73,6 +76,11 @@ export function findConflict(input: {
     if (input.kind === "batch_writer" || j.kind === "batch_writer") {
       return j;
     }
+    if (
+      input.chapterId && input.chapterId === j.chapterId &&
+      (input.kind === "story_review" || j.kind === "story_review") &&
+      REVIEW_CONFLICT_KINDS.has(input.kind) && REVIEW_CONFLICT_KINDS.has(j.kind)
+    ) return j;
     if (PLAN_KINDS.includes(input.kind) && PLAN_KINDS.includes(j.kind)) {
       // 规划类：同一故事任何规划任务在跑即冲突（防卷/章目录树写冲突）
       return j;
@@ -155,6 +163,11 @@ export function isBusy(matcher: { kind?: JobKind; storyId: string; volumeId?: st
       if (PLAN_KINDS.includes(j.kind)) return true;
       continue;
     }
+    if (
+      matcher.chapterId && matcher.chapterId === j.chapterId &&
+      (matcher.kind === "story_review" || j.kind === "story_review") &&
+      REVIEW_CONFLICT_KINDS.has(matcher.kind) && REVIEW_CONFLICT_KINDS.has(j.kind)
+    ) return true;
     if (j.kind === matcher.kind) {
       const sameObj =
         (matcher.chapterId && j.chapterId === matcher.chapterId) ||

@@ -1,5 +1,5 @@
 import type {
-  AnalysisState, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, ChapterValidation, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyline, StorylineList, SynopsisBeat, Volume
+  AnalysisState, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, ChapterValidation, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyboard, StoryboardMethodConfig, Storyline, StorylineList, StoryReviewApplyResult, StoryReviewRevision, StoryReviewView, SynopsisBeat, Volume
 } from "../types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -142,6 +142,25 @@ export const chapterCheckApi = {
     req<{ validation: ChapterValidation }>(`/chapters/${chapterId}/validate`, { method: "POST" })
 };
 
+// ===== 章级剧情与叙事复核（只读报告，手动触发）=====
+
+export const storyReviewApi = {
+  get: (chapterId: string) =>
+    req<StoryReviewView>(`/writer/chapters/${chapterId}/review`),
+  run: (chapterId: string) =>
+    req<StoryReviewView>(`/writer/chapters/${chapterId}/review`, { method: "POST" }),
+  revise: (chapterId: string, style?: string) =>
+    req<StoryReviewRevision>(`/writer/chapters/${chapterId}/review/revise`, {
+      method: "POST",
+      body: JSON.stringify(style ? { style } : {})
+    }),
+  applyRevision: (chapterId: string, input: { content: string; expected_updated_at: number; expected_reviewed_at: number }) =>
+    req<StoryReviewApplyResult>(`/writer/chapters/${chapterId}/review/apply`, {
+      method: "POST",
+      body: JSON.stringify(input)
+    })
+};
+
 // ===== 章纲实验管线（卷纲 → 章纲 + 事件表）=====
 
 export const chapterPlanApi = {
@@ -227,6 +246,28 @@ export const detailApi = {
   removePlotPoint: (id: string) => req<{ ok: true }>(`/detail/plot-points/${id}`, { method: "DELETE" })
 };
 
+// ===== 章节分镜细纲（微观剧情分镜）=====
+
+export const storyboardApi = {
+  get: (chapterId: string) =>
+    req<{
+      storyboard: Storyboard | null;
+      warnings: string[];
+      target_words: number;
+      method?: { name: string; config: StoryboardMethodConfig };
+    }>(`/storyboards/chapters/${chapterId}`),
+  save: (chapterId: string, storyboard: Storyboard, status?: "draft" | "confirmed") =>
+    req<{ storyboard: Storyboard; warnings: string[]; method?: { name: string; config: StoryboardMethodConfig } }>(`/storyboards/chapters/${chapterId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ storyboard, ...(status ? { status } : {}) })
+    }),
+  generate: (chapterId: string, userIntent?: string, method?: string) =>
+    req<{ storyboard: Storyboard; warnings: string[] }>(`/storyboards/chapters/${chapterId}/generate`, {
+      method: "POST",
+      body: JSON.stringify({ userIntent: userIntent ?? "", ...(method ? { method } : {}) })
+    })
+};
+
 // ===== 伏笔（只读；写只经由细纲剧情点 API）=====
 
 export const foreshadowsApi = {
@@ -247,7 +288,7 @@ export const settingsApi = {
     provider?: string;
     providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string }>;
     temperature?: number;
-    perFeature?: { material?: number; planner?: number; writer?: number; polisher?: number; expander?: number };
+    perFeature?: { material?: number; planner?: number; writer?: number; polisher?: number; expander?: number; storyReview?: number };
     maxTokens?: Record<string, number>;
     aiWriting?: boolean;
     workflowProvider?: Record<string, string>;

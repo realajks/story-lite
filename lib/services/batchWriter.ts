@@ -1,19 +1,17 @@
 import type { AIClient } from "../ai/client.js";
-import { generateChapterDraft } from "../review/writer.js";
 import { generateChapterDraftFromPlanStreamed } from "../review/writerPlan.js";
 import { getVolumes, getChapter, type ChapterRow } from "./outline.js";
 import { getChapterContent } from "./content.js";
 import { clearChapterForRewrite } from "./chapterRewrite.js";
-import { generateChapterDetail, getPlotPoints } from "./detail.js";
-import { resolveClientFor, isWorkflowEnabled } from "./settings.js";
 import { isBatchCancelRequested } from "./jobs.js";
 import { runChapterValidation } from "./chapterCheck.js";
+import { getStoryboard } from "./storyboard.js";
 
 /**
  * 批量成章：从指定章开始，按"卷→章"顺序连续生成 N 章正文（服务端串行）。
  * - 顺序执行（后一章依赖前一章正文尾部做衔接），不做并发。
  * - skipExisting=true 时跳过已有正文的章，且跳过的不计入 N（继续往后找，直到真的生成 N 章）。
- * - withDetail=true 时，缺细纲的章先生成细纲（质量更稳）；细纲失败降级为按章概要直接写，不中断。
+ * - 旧版剧情点细纲自动生成已退役；没有分镜的章按现有旧数据/章概要回退。批量不再自动补旧细纲。
  * - 任一章生成失败立即停止（后续章节依赖前文，继续写会脱节），返回已完成部分与失败原因。
  */
 
@@ -71,7 +69,6 @@ export async function batchWriteChapters(writerClient: AIClient, opts: BatchWrit
     total_words: 0
   };
 
-  let detailClient: AIClient | null = null;
   let i = startIdx;
 
   while (i < ordered.length && result.generated.length < count) {
@@ -108,45 +105,15 @@ export async function batchWriteChapters(writerClient: AIClient, opts: BatchWrit
       // 1) 重写语义：有旧稿先清空（旧稿 .legacy 留档；必须早于细纲生成，避免清掉本章新产生的故事线/伏笔记录）
       if (hasContent) clearChapterForRewrite(ch.id);
 
-      // 2) 缺剧情点细纲时先补（失败不中断，降级为按章概要/旧章纲写）
-      if (withDetail && getPlotPoints(ch.id).length === 0) {
-        if (!isWorkflowEnabled("planner")) {
-          result.warnings.push(`第 ${ch.chapter_no} 章缺细纲，且「规划」工作流未启用：按章概要直接写。`);
-        } else {
-          try {
-            detailClient = detailClient ?? resolveClientFor("planner");
-          } catch (e) {
-            result.warnings.push(`第 ${ch.chapter_no} 章细纲客户端初始化失败：${(e as Error).message}；按章概要直接写。`);
-            detailClient = null;
-          }
-          if (detailClient) {
-            const ready = detailClient.ready();
-            if (!ready.ok) {
-              result.warnings.push(`第 ${ch.chapter_no} 章细纲模型不可用（${ready.reason}）：按章概要直接写。`);
-            } else {
-              try {
-                await generateChapterDetail(detailClient, ch.story_id, ch.id, { signal });
-              } catch (e) {
-                if ((e as Error).name === "AbortError" || signal?.aborted) {
-                  result.stopped_reason = "cancelled";
-                  result.warnings.push("已中断（用户取消了批量任务）");
-                  break;
-                }
-                result.warnings.push(`第 ${ch.chapter_no} 章细纲生成失败：${(e as Error).message}；按章概要直接写。`);
-              }
-            }
-          }
-        }
+      // 2) 分镜细纲是唯一的新规划来源；旧版剧情点细纲自动生成已退役，不自动补。
+      if (withDetail && !getStoryboard(ch.id)) {
+        result.warnings.push(`第 ${ch.chapter_no} 章没有分镜细纲；旧版剧情点细纲不再自动生成，按现有旧数据/章概要回退。`);
       }
 
       if (result.stopped_reason === "cancelled") break;
 
-      // 3) 成章：优先剧情点细纲；没有剧情点时回退旧章纲/事件；再没有回退旧管线
-      const hasPoints = getPlotPoints(ch.id).length > 0;
-      const plan = getChapter(ch.id)?.plan;
-      const r = hasPoints || plan
-        ? await generateChapterDraftFromPlanStreamed(writerClient, ch.id, { instruction, style, signal })
-        : await generateChapterDraft(writerClient, ch.id, instruction, style, signal);
+      // 3) 成章：统一走共享上下文组装器（新分镜优先，旧细纲/旧章纲兼容）
+      const r = await generateChapterDraftFromPlanStreamed(writerClient, ch.id, { instruction, style, signal });
       try {
         runChapterValidation(ch.id, { source: "batch", round: 0 });
       } catch (e) {

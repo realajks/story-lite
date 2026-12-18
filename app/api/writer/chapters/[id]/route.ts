@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { generateChapterDraft } from "@/lib/review/writer";
+import { generateChapterDraftFromPlanStreamed } from "@/lib/review/writerPlan";
 import { getChapter } from "@/lib/services/outline";
 import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/services/settings";
 import { withJob } from "@/lib/services/jobs";
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
     const result = await withJob(
       { kind: "writer", storyId: ch.story_id, chapterId: ch.id, label: `成章 · 第 ${ch.chapter_no} 章《${ch.title || "未命名"}》`, workflow: "writer", model: client.model },
-      (_update, signal) => generateChapterDraft(client, id, body.instruction, body.style, signal)
+      (_update, signal) => generateChapterDraftFromPlanStreamed(client, id, { instruction: body.instruction, style: body.style, signal })
     );
     const validation = (() => {
       try {

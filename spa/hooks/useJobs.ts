@@ -60,13 +60,19 @@ export function refreshJobs(): void {
 
 /** 判断某任务是否在跑（供按钮禁用）：同一 story 下规划类任意 / 正文类同 kind 同对象 */
 export function jobBusy(jobs: JobInfo[], matcher: { kind?: string; storyId: string; volumeId?: string; chapterId?: string }): boolean {
-  const PLAN = new Set(["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "chapter_analyze", "character_suggest"]);
+  const PLAN = new Set(["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "chapter_analyze", "character_suggest", "storyboard"]);
+  const REVIEW_CONFLICT = new Set(["writer", "polish", "story_review"]);
   return jobs.some((j) => {
     if (j.storyId !== matcher.storyId) return false;
     // 批量成章期间同一故事独占：任何按钮都视为忙；批量本身也等其它任务结束
     if (j.kind === "batch_writer" || matcher.kind === "batch_writer") return true;
     if (!matcher.kind) return PLAN.has(j.kind);
     if (PLAN.has(matcher.kind)) return PLAN.has(j.kind);
+    if (
+      matcher.chapterId && matcher.chapterId === j.chapterId &&
+      (matcher.kind === "story_review" || j.kind === "story_review") &&
+      REVIEW_CONFLICT.has(matcher.kind) && REVIEW_CONFLICT.has(j.kind)
+    ) return true;
     if (j.kind !== matcher.kind) return false;
     if (matcher.chapterId) return j.chapterId === matcher.chapterId;
     if (matcher.volumeId) return j.volumeId === matcher.volumeId;

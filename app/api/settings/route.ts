@@ -18,7 +18,8 @@ export async function PUT(req: NextRequest) {
       planner: z.number().min(0).max(2).optional(),
       writer: z.number().min(0).max(2).optional(),
       polisher: z.number().min(0).max(2).optional(),
-      expander: z.number().min(0).max(2).optional()
+      expander: z.number().min(0).max(2).optional(),
+      storyReview: z.number().min(0).max(2).optional()
     }).optional(),
     maxTokens: z.object({
       material: z.number().min(1).max(65536).optional(),
@@ -26,6 +27,7 @@ export async function PUT(req: NextRequest) {
       writer: z.number().min(1).max(65536).optional(),
       polisher: z.number().min(1).max(65536).optional(),
       expander: z.number().min(1).max(65536).optional(),
+      storyReview: z.number().min(1).max(65536).optional(),
       characters: z.number().min(1).max(65536).optional(),
       summarize: z.number().min(1).max(65536).optional()
     }).optional(),
@@ -35,21 +37,24 @@ export async function PUT(req: NextRequest) {
       planner: z.string().optional(),
       writer: z.string().optional(),
       polisher: z.string().optional(),
-      expander: z.string().optional()
+      expander: z.string().optional(),
+      storyReview: z.string().optional()
     }).optional(),
     workflowModel: z.object({
       material: z.string().optional(),
       planner: z.string().optional(),
       writer: z.string().optional(),
       polisher: z.string().optional(),
-      expander: z.string().optional()
+      expander: z.string().optional(),
+      storyReview: z.string().optional()
     }).optional(),
     workflowEnabled: z.object({
       material: z.boolean().optional(),
       planner: z.boolean().optional(),
       writer: z.boolean().optional(),
       polisher: z.boolean().optional(),
-      expander: z.boolean().optional()
+      expander: z.boolean().optional(),
+      storyReview: z.boolean().optional()
     }).optional(),
     planAsk: z.boolean().optional(),
     thinking: z.object({
@@ -57,7 +62,8 @@ export async function PUT(req: NextRequest) {
       planner: z.enum(["auto", "on", "off"]).optional(),
       writer: z.enum(["auto", "on", "off"]).optional(),
       polisher: z.enum(["auto", "on", "off"]).optional(),
-      expander: z.enum(["auto", "on", "off"]).optional()
+      expander: z.enum(["auto", "on", "off"]).optional(),
+      storyReview: z.enum(["auto", "on", "off"]).optional()
     }).optional(),
     digestEnabled: z.boolean().optional(),
     digestCreateCharacters: z.boolean().optional(),

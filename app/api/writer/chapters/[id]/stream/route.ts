@@ -1,11 +1,11 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { generateChapterDraftStreamed } from "@/lib/review/writer";
 import { generateChapterDraftFromPlanStreamed } from "@/lib/review/writerPlan";
 import { getChapter } from "@/lib/services/outline";
 import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/services/settings";
 import { startJob, endJob, jobSignal, abortJob, type JobKind } from "@/lib/services/jobs";
 import { runChapterValidation } from "@/lib/services/chapterCheck";
+import { runWritingPreflight } from "@/lib/services/writingPreflight";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -30,12 +30,17 @@ export async function POST(req: NextRequest, { params }: Ctx) {
       instruction: z.string().optional().default(""),
       style: z.string().optional(),
       provider: z.string().optional(),
-      pipeline: z.enum(["legacy", "plan"]).optional().default("legacy")
+      /** 兼容旧客户端；现已统一到计划管线（legacy 也被映射到统一上下文） */
+      pipeline: z.enum(["legacy", "plan"]).optional().default("plan")
     }).parse(await req.json());
     const client = resolveClientFor("writer", body.provider);
     const ready = client.ready();
     if (!ready.ok) {
       return new Response(JSON.stringify({ error: ready.reason }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+    const preflight = runWritingPreflight(id);
+    if (preflight.blocked) {
+      return new Response(JSON.stringify({ error: `写前检查未通过：${preflight.blocking.map((x) => x.message).join("；")}`, preflight }), { status: 400, headers: { "Content-Type": "application/json" } });
     }
 
     const enc = new TextEncoder();
@@ -67,25 +72,14 @@ export async function POST(req: NextRequest, { params }: Ctx) {
           const onAbort = () => { try { abortJob(jobId as string); } catch { /* ignore */ } };
           req.signal.addEventListener("abort", onAbort, { once: true });
           send("begin", { jobId: jobId as string });
-          const result = body.pipeline === "plan"
-            ? await generateChapterDraftFromPlanStreamed(client, id, {
-                style: body.style,
-                instruction: body.instruction,
-                signal,
-                onDelta: (delta) => send("delta", { text: delta }),
-                onPhase: (phase) => send("phase", { phase }),
-                onReason: (rd) => send("reason", { text: rd })
-              })
-            : await generateChapterDraftStreamed(
-                client,
-                id,
-                body.instruction,
-                body.style,
-                (delta) => send("delta", { text: delta }),
-                (phase) => send("phase", { phase }),
-                (rd) => send("reason", { text: rd }),
-                signal
-              );
+          const result = await generateChapterDraftFromPlanStreamed(client, id, {
+            style: body.style,
+            instruction: body.instruction,
+            signal,
+            onDelta: (delta) => send("delta", { text: delta }),
+            onPhase: (phase) => send("phase", { phase }),
+            onReason: (rd) => send("reason", { text: rd })
+          });
           // 成章完成后自动做一次体量体检（纯规则；失败不阻断已生成正文）
           const validation = (() => {
             try {

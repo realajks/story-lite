@@ -31,6 +31,7 @@ export interface Story {
   story_notes: string;
   story_template?: string;
   detail_method?: string; // 细纲方法论套名（空=内置默认）
+  storyboard_method?: string; // 分镜细纲方法论套名（空=默认细纲模版）
   mode?: "simple" | "full";    // 界面模式：simple=简易（折叠高级）；full=完整（缺省）
   default_style?: string;      // 故事默认写作要求（缺省=默认写作要求）
   planned_volumes?: number; // 计划分卷数（volumes 架构；空=AI 自定）
@@ -99,6 +100,134 @@ export interface ChapterValidation {
   issues: ChapterValidationIssue[];
   round: number;
   source: "write" | "batch" | "manual" | "expand";
+}
+
+export type StoryReviewCategory =
+  | "event_coverage"
+  | "causality"
+  | "motivation"
+  | "pov"
+  | "emotion_arc"
+  | "scene_transition"
+  | "scene_pacing"
+  | "ending"
+  | "ex_post_emotion"
+  | "weak_hook"
+  | "ai_flavor"
+  | "other";
+
+export type StoryReviewSeverity = "critical" | "major" | "minor" | "suggestion";
+
+export interface StoryReviewIssue {
+  id: string;
+  category: StoryReviewCategory;
+  severity: StoryReviewSeverity;
+  /** One-based paragraph index; a short quote is accepted when an index is unavailable. */
+  paragraph_index?: number;
+  quote?: string;
+  shot_id?: string;
+  /** One-based scene index for legacy brief scenes or when no shot id exists. */
+  scene_index?: number;
+  source_field: string;
+  reason: string;
+  suggestion: string;
+  confidence: number;
+}
+
+export interface StoryReviewScore {
+  total: number;
+  existing: { max: number; score: number; deduction: number; issue_count: number };
+  toxic: {
+    max: number;
+    score: number;
+    ex_post_emotion: { max: number; score: number; deduction: number; issue_count: number };
+    mechanical_connectors: {
+      max: number;
+      score: number;
+      deduction: number;
+      total_hits: number;
+      hits_per_1000: number;
+      allowed_hits: number;
+      ai_flavor_issue_count?: number;
+      ai_flavor_deduction?: number;
+      scan_deduction?: number;
+    };
+    weak_hook: { max: number; score: number; deduction: number; weak: boolean };
+  };
+}
+
+export interface StoryReviewScoringSnapshot {
+  severity: { critical: number; major: number; minor: number; suggestion: number };
+  existing_max: number;
+  ex_post_max: number;
+  ai_flavor_max: number;
+  weak_hook_max: number;
+  scan_allowed_per_1000: number;
+  scan_penalty_per_excess: number;
+}
+
+export interface StoryReviewToxicScan {
+  sentence_count: number;
+  char_count: number;
+  total_connector_hits: number;
+  hits_per_1000: number;
+  words: { word: string; count: number }[];
+  examples: {
+    paragraph_index: number;
+    sentence_index: number;
+    text: string;
+    words: string[];
+  }[];
+}
+
+export type StoryReviewFailureStage =
+  | "schema"
+  | "parse"
+  | "location"
+  | "request"
+  | "no_content"
+  | "disabled"
+  | "model_unavailable"
+  | "other";
+
+export interface StoryReviewReport {
+  schema_version: 1;
+  status: "completed" | "incomplete";
+  reviewed_at: number;
+  content_updated_at: number;
+  content_hash: string;
+  planning_hash: string;
+  issues: StoryReviewIssue[];
+  score?: StoryReviewScore;
+  scoring?: StoryReviewScoringSnapshot;
+  toxic_scan?: StoryReviewToxicScan;
+  failure_reason?: string;
+  failure_stage?: StoryReviewFailureStage;
+  validation_errors?: string[];
+  raw_output?: string;
+  raw_output_truncated?: boolean;
+}
+
+export interface StoryReviewRevision {
+  original: string;
+  revised: string;
+  note: string;
+  content_updated_at: number;
+  word_count: number;
+  review_reviewed_at: number;
+}
+
+export interface StoryReviewApplyResult {
+  ok: boolean;
+  backed_up: boolean;
+  content: string;
+  updated_at: number;
+  word_count: number;
+}
+
+export interface StoryReviewView {
+  report: StoryReviewReport | null;
+  stale: boolean;
 }
 
 export interface Chapter {
@@ -252,6 +381,7 @@ export interface ChapterBriefScene {
   anchors: string[];
   emotion: string;
   exit: string;
+  transition_from_prev?: string;
   mode: "dramatize" | "summary";
   words?: number;
 }
@@ -291,6 +421,108 @@ export interface ChapterDetail {
   detail_generated_at?: number | null; // 本章细纲最近生成时间（detail.json mtime）
 }
 
+// ===== 章节分镜细纲（微观剧情分镜）=====
+
+export type StoryboardEndBeatType = string;
+
+export interface StoryboardReveal {
+  fact: string;
+  reader_knows: boolean;
+  known_by: string[];
+  misled_by: string[];
+}
+
+export interface StoryboardCast {
+  name: string;
+  purpose?: string;
+}
+
+export interface StoryboardSupplement {
+  text: string;
+  kind: "plot" | "texture";
+  confirmed: boolean;
+}
+
+export interface StoryboardEndBeat {
+  text: string;
+  type: StoryboardEndBeatType;
+  is_chapter_hook: boolean;
+}
+
+export interface StoryboardShot {
+  id: string;
+  seq: number;
+  title: string;
+  where: string;
+  time: string;
+  transition_from_prev?: string;
+  props: string[];
+  cast: StoryboardCast[];
+  pov: string;
+  conflict_action: string;
+  reveals: StoryboardReveal[];
+  value: { from: string; to: string };
+  end_beat: StoryboardEndBeat;
+  word_budget: number;
+  forbidden: string[];
+  supplements: StoryboardSupplement[];
+  lines: string[];
+  foreshadow: { setup: string; note: string; resolves: string[] };
+  carries_to_next: boolean;
+}
+
+export interface StoryboardFrame {
+  pov_plan: string;
+  storylines_progress: { line_id: string; summary: string }[];
+  cross_chapter: { from_prev?: string; to_next?: boolean; note?: string };
+  notes?: string;
+}
+
+export interface Storyboard {
+  schema_version: 2;
+  chapter_id: string;
+  target_words: number;
+  status: "draft" | "confirmed";
+  frame: StoryboardFrame;
+  shots: StoryboardShot[];
+  self_check: { passed: boolean; issues: string[] };
+  generated_at: number;
+  edited_at?: number;
+  model?: string;
+  method?: string;
+}
+
+export interface StoryboardMethodConfig {
+  shots_min: number;
+  shots_max: number;
+  tags: string[];
+  strong_tags: string[];
+  budget_tolerance: number;
+}
+
+// ===== 成章写前检查 =====
+
+export type WritingPreflightSeverity = "block" | "warn" | "info";
+
+export interface WritingPreflightIssue {
+  code: string;
+  severity: WritingPreflightSeverity;
+  field: string;
+  scene?: number;
+  message: string;
+  hint?: string;
+}
+
+export interface WritingPreflightResult {
+  chapter_id: string;
+  source: "storyboard" | "brief" | "plot_points" | "legacy_plan" | "summary";
+  blocked: boolean;
+  blocking: WritingPreflightIssue[];
+  warnings: WritingPreflightIssue[];
+  info: WritingPreflightIssue[];
+  generated_at: number;
+}
+
 export interface StoryDetail {
   story: Story;
   readiness: Readiness;
@@ -323,7 +555,7 @@ export interface Settings {
   provider: string;
   providers: Record<string, ProviderInfo>;
   temperature: number;
-  perFeature?: { material: number; planner: number; writer: number; polisher: number; expander: number };
+  perFeature?: { material: number; planner: number; writer: number; polisher: number; expander: number; storyReview: number };
   maxTokens?: Record<string, number>;
   maxTokenDefaults?: Record<string, number>;
   maxTokenMin?: Record<string, number>;

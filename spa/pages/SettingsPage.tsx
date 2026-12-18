@@ -3,13 +3,13 @@ import { settingsApi } from "../api/client";
 import AILogsPanel from "../components/AILogsPanel";
 import type { Settings } from "../types";
 
-const WORKFLOW_ORDER = ["material", "planner", "writer", "polisher", "expander"] as const;
+const WORKFLOW_ORDER = ["material", "planner", "writer", "polisher", "expander", "storyReview"] as const;
 
-const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, writer: 0.7, polisher: 0.4, expander: 0.7 };
+const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, writer: 0.7, polisher: 0.4, expander: 0.7, storyReview: 0.2 };
 
 // 输出上限默认/下限/标签（与后端 DEFAULT_MAX_TOKENS / MAX_TOKEN_MIN 一致；接口没返回时兜底）
-const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, writer: 16000, polisher: 16000, expander: 32000, characters: 8000, summarize: 64 };
-const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, writer: 4096, polisher: 4096, expander: 4096, characters: 4096, summarize: 64 };
+const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, writer: 32000, polisher: 16000, expander: 32000, storyReview: 32000, characters: 8000, summarize: 64 };
+const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, writer: 4096, polisher: 4096, expander: 4096, storyReview: 4096, characters: 4096, summarize: 64 };
 const BUDGET_LABEL: Record<string, string> = { characters: "角色建议", summarize: "便签标题" };
 
 /** 把接口返回的数值表转成可编辑字符串表（展示默认值） */
@@ -40,6 +40,7 @@ export default function SettingsPage() {
   const [workflowProvider, setWorkflowProvider] = useState<Record<string, string>>({});
   /** 各工作流的具体模型（空=用该提供方默认）；同一提供方（如 OpenCode）可分别指定 */
   const [workflowModel, setWorkflowModel] = useState<Record<string, string>>({});
+  const [workflowEnabled, setWorkflowEnabled] = useState<Record<string, boolean>>({});
   const [perFeature, setPerFeature] = useState<Record<string, number>>({ ...TEMP_DEFAULT });
   const [maxTokens, setMaxTokens] = useState<Record<string, string>>({});
   const [savingWf, setSavingWf] = useState(false);
@@ -92,6 +93,7 @@ export default function SettingsPage() {
       setAiWriting(s.aiWriting === true);
       setWorkflowProvider(s.workflowProvider ?? {});
       setWorkflowModel(s.workflowModel ?? {});
+      setWorkflowEnabled(Object.fromEntries(WORKFLOW_ORDER.map((wf) => [wf, s.workflowEnabled?.[wf] !== false])));
       setPerFeature({ ...TEMP_DEFAULT, ...(s.perFeature ?? {}) });
       setMaxTokens(budgetToStr(s.maxTokens ?? { ...BUDGET_DEFAULT }));
       setPlanAsk(s.planAsk !== false);
@@ -205,6 +207,7 @@ export default function SettingsPage() {
         thinking,
         workflowProvider: Object.fromEntries(Object.entries(workflowProvider).filter(([, v]) => v && v !== "")),
         workflowModel: Object.fromEntries(Object.entries(workflowModel).filter(([, v]) => v && v.trim() !== "")),
+        workflowEnabled,
         perFeature,
         maxTokens: mt
       });
@@ -432,6 +435,11 @@ export default function SettingsPage() {
         <div className="wf-head">
           <span className="wf-name">{label}</span>
           <div style={{ flex: 1 }} />
+          <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12 }} title="关闭后，该工作流的 API 请求会被拒绝；已有配置保留。">
+            <input type="checkbox" checked={workflowEnabled[wf] !== false}
+              onChange={(e) => setWorkflowEnabled((p) => ({ ...p, [wf]: e.target.checked }))} />
+            启用
+          </label>
           <button className="btn sm" title={`还原该卡默认（温度 ${tempDefault} / 输出上限 ${budgetDef} / 思考=跟随模型默认）`}
             onClick={() => {
               setPerFeature((p) => ({ ...p, [wf]: tempDefault }));
@@ -527,7 +535,7 @@ export default function SettingsPage() {
     <div className="content">
       <h2 style={{ fontSize: 18, marginBottom: 4 }}>AI 设置</h2>
       <div className="card-sub" style={{ marginBottom: 12, fontSize: 12 }}>
-        左栏配各家 API（Key 存本机）；右栏编排 5 个工作流（资料分析 / 规划 / 成章 / 润色·定稿归纳 / 扩写）用什么模型、温度、输出上限（不用就不点对应功能按钮即可）。写作方法、写作要求、文风润色要求、故事模板和细纲方法论已移到 <a href="#/writing">写作设置</a>。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
+        左栏配各家 API（Key 存本机）；右栏编排 6 个工作流（资料分析 / 规划 / 成章 / 润色·定稿归纳 / 扩写 / 文字与剧情复核）用什么模型、温度、输出上限与启用状态（不触发按钮就不会调用）。写作方法、写作要求、文风润色要求、故事模板和细纲方法论已移到 <a href="#/writing">写作设置</a>。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
       </div>
 
       <div className={`settings-cols${leftHidden ? " left-hide" : ""}${rightHidden ? " right-hide" : ""}`}>
