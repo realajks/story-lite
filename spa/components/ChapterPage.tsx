@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { outlineApi, digestApi } from "../api/client";
-import type { Chapter, ChapterValidation, Story } from "../types";
-import ChapterDetailPanel from "./ChapterDetailPanel";
+import type { Chapter, ChapterValidation, Story, WritingPreflightResult } from "../types";
+import StoryboardPanel from "./StoryboardPanel";
 import ChapterCheckBar from "./ChapterCheckBar";
+import WritingPreflightDialog from "./WritingPreflightDialog";
+import StoryReviewPanel from "./StoryReviewPanel";
 import { useJobs, jobBusy } from "../hooks/useJobs";
 import ChapterFormFields, { chapterFormFrom, chapterFormPayload, type ChapterFormValues } from "./ChapterFormFields";
 
@@ -12,7 +14,7 @@ import ChapterFormFields, { chapterFormFrom, chapterFormPayload, type ChapterFor
  * 章节页（点左侧章名进入）：顶部章节概要；下方左右两栏可拖拽调宽——
  * 左：正文栏。点「🤖 成章」= 重写：先清空旧稿（服务端 .legacy 留档可回滚），
  *    瀑布流直接在正文栏逐字填充，完成后正文栏即新稿（可点 ✏️ 进入全屏编辑器修改）。
- * 右：章节细纲（剧情点 ChapterDetailPanel）
+ * 右：章节分镜细纲（StoryboardPanel）。成章统一读取新分镜优先、旧细纲兼容的上下文。
  */
 export default function ChapterPage({
   story, chapter, chapterId, onEdit, onChanged
@@ -23,7 +25,7 @@ export default function ChapterPage({
   onEdit: () => void;
   onChanged: () => Promise<void>;
 }) {
-  const [content, setContent] = useState<{ user_version: string; ai_draft: string; hasUser: boolean; hasAi: boolean } | null>(null);
+  const [content, setContent] = useState<{ user_version: string; ai_draft: string; hasUser: boolean; hasAi: boolean; updated_at: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [validation, setValidation] = useState<ChapterValidation | null>(null);
   const [validationStale, setValidationStale] = useState(false);
@@ -35,12 +37,17 @@ export default function ChapterPage({
   // ===== 成章（流式）=====
   const [aiWriting, setAiWriting] = useState(false);
   const [digestEnabled, setDigestEnabled] = useState(true);
+  const [storyReviewEnabled, setStoryReviewEnabled] = useState(true);
   const [providerList, setProviderList] = useState<{ name: string; label: string }[]>([]);
   const [modelOverride, setModelOverride] = useState("");
   const [styleList, setStyleList] = useState<string[]>([]);
   const [styleSel, setStyleSel] = useState("");
   const [writing, setWriting] = useState(false);
   const [hasDetailPoints, setHasDetailPoints] = useState(false);
+  const [hasStoryboard, setHasStoryboard] = useState(false);
+  const [storyboardRevision, setStoryboardRevision] = useState(0);
+  const [preflight, setPreflight] = useState<WritingPreflightResult | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<{ pipeline: "legacy" | "plan"; mode: "write" | "expand" } | null>(null);
   const jobs = useJobs();
   const busyChapter = jobBusy(jobs, { storyId: story.id, chapterId });
   const busyWriter = jobBusy(jobs, { storyId: story.id, chapterId, kind: "writer" });
@@ -61,6 +68,10 @@ export default function ChapterPage({
   const [streamReason, setStreamReason] = useState("");
   const [reasonOpen, setReasonOpen] = useState(true);
   const streamDrain = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleStoryboardChange = useCallback((has: boolean) => {
+    setHasStoryboard(has);
+    setStoryboardRevision((v) => v + 1);
+  }, []);
   const scheduleStreamFlush = () => {
     if (streamDrain.current) return;
     streamDrain.current = setTimeout(() => {
@@ -84,14 +95,18 @@ export default function ChapterPage({
       const r = await fetch(`/api/chapters/${chapterId}/content`).then((res) => res.json()).catch(() => ({})) as {
         user_version?: string;
         ai_draft?: string;
+        updated_at?: number;
         validation?: ChapterValidation | null;
         validation_stale?: boolean;
       };
       const user = r.user_version ?? "";
       const ai = r.ai_draft ?? "";
-      setContent({ user_version: user, ai_draft: ai, hasUser: !!user, hasAi: !!ai });
+      setContent({ user_version: user, ai_draft: ai, hasUser: !!user, hasAi: !!ai, updated_at: Number(r.updated_at) || 0 });
       setValidation(r.validation ?? null);
       setValidationStale(Boolean(r.validation_stale));
+      void fetch(`/api/detail/chapters/${chapterId}`).then((res) => (res.ok ? res.json() : null)).then((d) => {
+        if (d) setHasDetailPoints((d.plot_points ?? []).length > 0);
+      }).catch(() => {});
     } catch {
       setContent(null);
       setValidation(null);
@@ -99,7 +114,13 @@ export default function ChapterPage({
     } finally { setLoading(false); }
   };
 
-  useEffect(() => { setHasDetailPoints(false); void load(); }, [chapterId]);
+  useEffect(() => {
+    setHasDetailPoints(false);
+    setHasStoryboard(false);
+    setPreflight(null);
+    setPendingDraft(null);
+    void load();
+  }, [chapterId]);
 
   const runCheck = async () => {
     if (checking) return;
@@ -128,6 +149,7 @@ export default function ChapterPage({
         if (cancelled) return;
         setAiWriting(sData.aiWriting === true);
         setDigestEnabled(sData.digestEnabled !== false);
+        setStoryReviewEnabled(sData.workflowEnabled?.storyReview !== false);
         setProviderList(
           Object.keys(sData.providers ?? {})
             .filter((n) => sData.providers[n]?.key_set || ((n === "local" || n === "custom") && Boolean(sData.providers[n]?.baseUrl)))
@@ -193,14 +215,14 @@ export default function ChapterPage({
   };
 
   const ch = chapter;
-  const canWrite = hasDetailPoints || Boolean(ch?.plan && ch.plan.events?.length);
+  const canWrite = hasDetailPoints || hasStoryboard || Boolean(ch?.plan && ch.plan.events?.length);
   const body = content?.hasUser ? content.user_version : content?.hasAi ? content.ai_draft : "";
 
   /**
    * 🤖 成章 = 重写：正文栏有旧稿先确认 → 清空旧稿（服务端 .legacy 留档）→
    * 正文栏变空白，SSE 瀑布流直接在正文栏逐字填充 → 完成后正文栏即新稿。
    */
-  const draftWithAI = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
+  const runDraft = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
     if (!ch || writing) return;
     const isExpand = mode === "expand";
     const hadOld = Boolean(body);
@@ -307,7 +329,7 @@ export default function ChapterPage({
       const modelDesc = modelOverride ? (providerList.find((p) => p.name === modelOverride)?.label ?? modelOverride) : "按设置（默认）";
       setGenMsg(isExpand
         ? `已按体检扩写为完整新稿${hadOld ? "（旧稿已清空留档）" : ""}。点 ✏️ 全屏编辑可继续修改。`
-        : `已由 ${modelDesc} · 写作要求「${styleSel || "默认写作要求"}」${pipeline === "plan" ? "按细纲剧情点" : ""}全新成章${hadOld ? "（旧稿已清空留档）" : ""}。点 ✏️ 全屏编辑可继续修改。`);
+        : `已由 ${modelDesc} · 写作要求「${styleSel || "默认写作要求"}」${pipeline === "plan" ? "按统一写作上下文" : ""}全新成章${hadOld ? "（旧稿已清空留档）" : ""}。点 ✏️ 全屏编辑可继续修改。`);
       // 定稿归纳自动执行（总开关开启时；失败静默不阻断成章结果）
       try { if (digestEnabled) await digestApi.run(chapterId); } catch { /* 归纳失败不提示（可在编辑器手动再试） */ }
       await onChanged();
@@ -331,6 +353,30 @@ export default function ChapterPage({
       if (streamDrain.current) { clearTimeout(streamDrain.current); streamDrain.current = null; }
       streamPending.current = "";
       reasonPending.current = "";
+    }
+  };
+
+  /** 写前先做只读规则检查；有阻断/提醒时先展示，由作者决定返回修改或继续 */
+  const draftWithAI = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
+    if (!ch || writing) return;
+    if (mode === "expand" && !body) {
+      setGenMsg("本章还没有正文，不能扩写。");
+      return;
+    }
+    setPendingDraft({ pipeline, mode });
+    try {
+      const res = await fetch(`/api/writer/chapters/${chapterId}/preflight`, { method: "POST" });
+      const data = await res.json().catch(() => ({})) as WritingPreflightResult & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? "写前检查失败");
+      if (data.blocked || (data.warnings ?? []).length > 0) {
+        setPreflight(data);
+        return;
+      }
+      setPendingDraft(null);
+      await runDraft(pipeline, mode);
+    } catch (e) {
+      setPendingDraft(null);
+      setGenMsg((e as Error).message);
     }
   };
 
@@ -443,7 +489,7 @@ export default function ChapterPage({
                   </select>
                 </label>
                 <button className="btn sm primary" disabled={writing || busyWriter || busyChapter || !canWrite}
-                  title={busyWriter || busyChapter ? "有 AI 任务正在进行中，请等待完成" : hasDetailPoints ? "按「章节细纲剧情点」全新写作" : canWrite ? "按旧章纲/事件成章（兼容；可在右侧生成剧情点细纲）" : "先生成章节细纲，再成章"}
+                  title={busyWriter || busyChapter ? "有 AI 任务正在进行中，请等待完成" : hasStoryboard ? "按新分镜细纲/事件写完整章（写前会先做规则检查）" : hasDetailPoints ? "按旧版剧情点细纲写完整章（旧数据兼容）" : canWrite ? "按旧章纲/事件成章（兼容；没有分镜时回退）" : "先生成分镜细纲，再成章"}
                   onClick={() => void draftWithAI("plan")}>
                   {writing || busyWriter ? "写作中…" : "🤖 成章"}
                 </button>
@@ -469,6 +515,18 @@ export default function ChapterPage({
                 expandDisabled={writing || busyChapter || busyWriter}
                 onExpand={() => void draftWithAI("plan", "expand")}
                 message={checkMsg}
+              />
+            )}
+
+            {!loading && !writing && (
+              <StoryReviewPanel
+                storyId={story.id}
+                chapterId={chapterId}
+                enabled={storyReviewEnabled}
+                hasContent={Boolean(content?.hasUser || content?.hasAi)}
+                refreshKey={`${content?.updated_at ?? 0}:${storyboardRevision}:${JSON.stringify(chapter ?? null)}`}
+                style={styleSel || undefined}
+                onRevisionApplied={async () => { await load(); }}
               />
             )}
 
@@ -517,22 +575,24 @@ export default function ChapterPage({
         <div className="chapter-page-divider" onMouseDown={onDividerDown} title="拖动调整左右宽度" />
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <ChapterDetailPanel story={story} chapter={chapter} chapterId={chapterId} onPointsChange={setHasDetailPoints} />
+          <StoryboardPanel story={story} chapter={chapter} chapterId={chapterId} onStoryboardChange={handleStoryboardChange} />
         </div>
       </div>
 
       {/* 章设定编辑 */}
       {chEditOpen && (
         <div className="modal-mask">
-          <div className="sticker-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 680 }}>
+          <div className="sticker-modal pp-edit-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 680 }}>
             <div className="sticker-modal-head">⚙️ 章设定 · 第 {ch?.chapter_no ?? "?"} 章{ch?.title ? `《${ch.title}》` : ""}</div>
-            {chMsg && <div className="notice error" style={{ marginBottom: 8, fontSize: 12 }}>{chMsg}</div>}
-            <ChapterFormFields
-              value={chForm}
-              onChange={(patch) => setChForm((f) => ({ ...f, ...patch }))}
-              chapterId={chapterId}
-            />
-            <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
+            <div className="pp-edit-body">
+              {chMsg && <div className="notice error" style={{ marginBottom: 8, fontSize: 12 }}>{chMsg}</div>}
+              <ChapterFormFields
+                value={chForm}
+                onChange={(patch) => setChForm((f) => ({ ...f, ...patch }))}
+                chapterId={chapterId}
+              />
+            </div>
+            <div className="pp-edit-foot" style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button className="btn sm" onClick={() => setChEditOpen(false)}>关闭</button>
               <button className="btn sm primary" disabled={chSaving} onClick={() => void saveChEdit()}>
                 {chSaving ? "保存中…" : "保存"}
@@ -540,6 +600,18 @@ export default function ChapterPage({
             </div>
           </div>
         </div>
+      )}
+      {preflight && (
+        <WritingPreflightDialog
+          result={preflight}
+          onCancel={() => { setPreflight(null); setPendingDraft(null); }}
+          onContinue={() => {
+            const p = pendingDraft;
+            setPreflight(null);
+            setPendingDraft(null);
+            if (p) void runDraft(p.pipeline, p.mode);
+          }}
+        />
       )}
     </div>
   );

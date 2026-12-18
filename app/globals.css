@@ -554,7 +554,12 @@ button.btn.green:hover { background: #5fc48d; }
 .sticker-modal {
   width: min(560px, 92vw); background: var(--bg-elev); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 16px 18px; box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+  max-height: 90vh; overflow-y: auto;
 }
+/* 高弹层（细纲/章设定等）：标题固定、中间滚动、底部按钮常驻，避免超出浏览器窗口无法保存 */
+.sticker-modal.pp-edit-modal { display: flex; flex-direction: column; overflow: hidden; max-height: 90vh; }
+.sticker-modal .pp-edit-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; }
+.sticker-modal .pp-edit-foot { flex: 0 0 auto; padding-top: 10px; border-top: 1px solid var(--border); }
 .sticker-modal-head { font-weight: 700; margin-bottom: 10px; }
 .sticker-modal-text { width: 100%; box-sizing: border-box; resize: vertical; font-family: inherit; }
 

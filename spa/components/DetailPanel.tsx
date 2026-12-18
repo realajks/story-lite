@@ -243,7 +243,7 @@ export default function DetailPanel({
     const max = Math.max(t + 300, Math.round((t * 1.17) / 50) * 50);
     const emptyScene = (i: number): ChapterBriefScene => ({
       seq: i + 1, name: "", location: "", time: "", cast: [], pov: "",
-      spine: "", entrance: "", anchors: [], emotion: "", exit: "", mode: "dramatize"
+      spine: "", entrance: "", anchors: [], emotion: "", exit: "", transition_from_prev: "", mode: "dramatize"
     });
     return {
       logline: "",
@@ -267,7 +267,7 @@ export default function DetailPanel({
     (acts ?? []).map((a, i) => ({
       seq: i + 1, name: a.name, location: "", time: "", cast: [], pov: "",
       spine: a.purpose, entrance: a.scenes, anchors: [], emotion: "", exit: "",
-      mode: "dramatize", words: a.target_words || undefined
+      transition_from_prev: "", mode: "dramatize", words: a.target_words || undefined
     }));
 
   /** 打开规格编辑器（无规格时用空白模板，手填也能生效） */
@@ -1113,7 +1113,7 @@ export default function DetailPanel({
             <div className="card-title" style={{ fontSize: 13, marginTop: 8 }}>
               场次（2–4 场；实写/虚写决定篇幅）
               <span style={{ flex: 1 }} />
-              <button className="btn sm" onClick={() => setBriefForm((f) => f ? { ...f, scenes: [...(f.scenes ?? []), { seq: (f.scenes?.length ?? 0) + 1, name: "", location: "", time: "", cast: [], pov: "", spine: "", entrance: "", anchors: [], emotion: "", exit: "", mode: "dramatize" }] } : f)}>＋ 场</button>
+              <button className="btn sm" onClick={() => setBriefForm((f) => f ? { ...f, scenes: [...(f.scenes ?? []), { seq: (f.scenes?.length ?? 0) + 1, name: "", location: "", time: "", cast: [], pov: "", spine: "", entrance: "", anchors: [], emotion: "", exit: "", transition_from_prev: "", mode: "dramatize" }] } : f)}>＋ 场</button>
             </div>
             {(briefForm.scenes ?? []).map((s, i) => (
               <div key={i} className="card" style={{ background: "transparent", border: "1px dashed var(--border)", boxShadow: "none", padding: "8px 10px", marginBottom: 8 }}>
@@ -1169,11 +1169,15 @@ export default function DetailPanel({
                     <span className="label">情绪轨迹（从什么到什么，靠什么完成）</span>
                     <input type="text" value={s.emotion} onChange={(e) => updateScene(i, { emotion: e.target.value })} />
                   </label>
-                  <label className="field">
-                    <span className="label">出场画面/停在</span>
-                    <input type="text" value={s.exit} onChange={(e) => updateScene(i, { exit: e.target.value })} />
-                  </label>
+                <label className="field">
+                  <span className="label">出场画面/停在</span>
+                  <input type="text" value={s.exit} onChange={(e) => updateScene(i, { exit: e.target.value })} />
+                </label>
                 </div>
+                <label className="field" style={{ marginTop: 6 }}>
+                  <span className="label">承接上一场（第 2 场起：上一场留下什么 → 什么触发进入本场 → 如何落入本场；有意突变可注明）</span>
+                  <textarea rows={2} value={s.transition_from_prev ?? ""} onChange={(e) => updateScene(i, { transition_from_prev: e.target.value })} />
+                </label>
                 <div style={{ display: "flex", justifyContent: "flex-end" }}>
                   <button className="btn sm danger" onClick={() => setBriefForm((f) => f ? { ...f, scenes: (f.scenes ?? []).filter((_, x) => x !== i) } : f)}>删除该场</button>
                 </div>

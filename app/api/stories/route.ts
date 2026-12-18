@@ -15,6 +15,8 @@ const storyInputSchema = z.object({
   length_type: z.enum(["short", "medium", "long"]).optional(),
   volume_idea: z.string().optional(), story_brief: z.string().optional(), story_notes: z.string().optional(),
   story_template: z.string().optional(),
+  detail_method: z.string().optional(),
+  storyboard_method: z.string().optional(),
   architecture: z.enum(["volumes", "chapters", "flow"]).optional(),
   mode: z.enum(["simple", "full"]).optional(),
   extra: z.record(z.unknown()).optional()

@@ -8,7 +8,6 @@ import { stripHtml } from "@/lib/review/stats";
 import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/services/settings";
 import { startJob, endJob, jobSignal, abortJob, type JobKind } from "@/lib/services/jobs";
 import { runChapterValidation } from "@/lib/services/chapterCheck";
-import { getPlotPoints } from "@/lib/services/detail";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -29,9 +28,6 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     }
     if (!isAiWritingEnabled()) {
       return new Response(JSON.stringify({ error: "AI 成文未开启（设置页打开开关）" }), { status: 400, headers: { "Content-Type": "application/json" } });
-    }
-    if (!(getPlotPoints(id).length || (ch.plan && ch.plan.events?.length))) {
-      return new Response(JSON.stringify({ error: "本章还没有细纲剧情点，暂不能按细纲扩写（先生成章节细纲）" }), { status: 400, headers: { "Content-Type": "application/json" } });
     }
     const content = getChapterContent(id);
     const raw = content?.user_version || content?.ai_draft || "";

@@ -441,8 +441,9 @@ export default function ChapterDetailPanel({
 
       {editing && (
         <div className="modal-mask">
-          <div className="sticker-modal" style={{ width: 760, maxWidth: "94vw" }} onClick={(e) => e.stopPropagation()}>
+          <div className="sticker-modal pp-edit-modal" style={{ width: 760, maxWidth: "94vw" }} onClick={(e) => e.stopPropagation()}>
             <div className="sticker-modal-head">✏️ 编辑剧情点 #{editing.seq}{editing.function ? ` · ${editing.function}` : ""}</div>
+            <div className="pp-edit-body">
             <div className="card-sub" style={{ fontSize: 12 }}>
               一个剧情点就是一条细纲，分字段修改。功能属性标签可用：{PLOT_TAG_LIST.join("、")}（也可填自定义）。
             </div>
@@ -602,7 +603,8 @@ export default function ChapterDetailPanel({
                 </div>
               </div>
             )}
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10 }}>
+            </div>
+            <div className="pp-edit-foot" style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button className="btn sm" onClick={() => { setEditing(null); setEditErr(""); }}>取消</button>
               <button className="btn sm primary" onClick={() => void savePoint()} disabled={savingEdit}>
                 {savingEdit ? "保存中…" : "保存细纲"}

@@ -7,10 +7,12 @@ import Placeholder from "@tiptap/extension-placeholder";
 import NoteSticker from "./NoteSticker";
 import PolishDiff from "./PolishDiff";
 import ChapterCheckBar from "./ChapterCheckBar";
+import StoryReviewPanel from "./StoryReviewPanel";
 import { buildPolishDiff } from "../lib/polishDiff";
 import { useJobs, jobBusy } from "../hooks/useJobs";
 import { chapterCheckApi, chapterPlanApi, detailApi, digestApi, outlineApi } from "../api/client";
-import type { ChapterValidation, Note } from "../types";
+import type { ChapterValidation, Note, WritingPreflightResult } from "../types";
+import WritingPreflightDialog from "./WritingPreflightDialog";
 
 interface Props {
   chapterId: string;
@@ -41,6 +43,9 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   const validationRef = useRef<ChapterValidation | null>(null);
   const [hasPlan, setHasPlan] = useState(false);
   const [hasDetailPoints, setHasDetailPoints] = useState(false);
+  const [hasStoryboard, setHasStoryboard] = useState(false);
+  const [preflight, setPreflight] = useState<WritingPreflightResult | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<{ pipeline: "legacy" | "plan"; mode: "write" | "expand" } | null>(null);
   const [savedAt, setSavedAt] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -54,6 +59,7 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   // M4/M5
   const [aiWriting, setAiWriting] = useState(false);
   const [digestEnabled, setDigestEnabled] = useState(true);
+  const [storyReviewEnabled, setStoryReviewEnabled] = useState(true);
   /** 定稿归纳提示的「疑似路人」名字（已建卡）→ 一键清理用 */
   const [minorNames, setMinorNames] = useState<string[]>([]);
   const [providerList, setProviderList] = useState<{ name: string; label: string }[]>([]);
@@ -136,6 +142,7 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
         if (!cancelled) {
           setAiWriting(sData.aiWriting === true);
           setDigestEnabled(sData.digestEnabled !== false);
+          setStoryReviewEnabled(sData.workflowEnabled?.storyReview !== false);
           setProviderList(
             Object.keys(sData.providers ?? {})
               // 云服务需已配 Key；local/custom 配好 Base URL 即可选（本地服务常免 Key）
@@ -213,6 +220,9 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
   useEffect(() => {
     void chapterPlanApi.get(chapterId).then((r) => setHasPlan(Boolean(r.plan))).catch(() => setHasPlan(false));
     void detailApi.get(chapterId).then((d) => setHasDetailPoints((d.plot_points ?? []).length > 0)).catch(() => setHasDetailPoints(false));
+    void fetch(`/api/storyboards/chapters/${chapterId}`).then((r) => r.json()).then((d) => setHasStoryboard(Boolean(d.storyboard))).catch(() => setHasStoryboard(false));
+    setPreflight(null);
+    setPendingDraft(null);
   }, [chapterId]);
 
   // 拖拽调宽（右列）
@@ -306,7 +316,7 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storyId, providerList, styleList]);
 
-  const draftWithAI = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
+  const runDraft = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
     // 成章 = 重写；扩写 = 先保存当前正文，由服务端读取后清空留档，再按体检重写完整新稿
     const isExpand = mode === "expand";
     const hadText = Boolean(editor?.getText().trim());
@@ -452,6 +462,30 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
     }
   };
 
+  /** 写前检查：有阻断/提醒时先展示，由作者决定返回修改或继续 */
+  const draftWithAI = async (pipeline: "legacy" | "plan" = "plan", mode: "write" | "expand" = "write") => {
+    if (writing) return;
+    if (mode === "expand" && !editor?.getText().trim()) {
+      setError("本章还没有正文，不能扩写。");
+      return;
+    }
+    setPendingDraft({ pipeline, mode });
+    try {
+      const res = await fetch(`/api/writer/chapters/${chapterId}/preflight`, { method: "POST" });
+      const data = await res.json().catch(() => ({})) as WritingPreflightResult & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? "写前检查失败");
+      if (data.blocked || (data.warnings ?? []).length > 0) {
+        setPreflight(data);
+        return;
+      }
+      setPendingDraft(null);
+      await runDraft(pipeline, mode);
+    } catch (e) {
+      setPendingDraft(null);
+      setError((e as Error).message);
+    }
+  };
+
   const stopDraft = () => {
     // 物理中断：本地 SSE 连接立刻断开；服务端在请求断开时由 req.signal 监听自动 abortJob
     streamAbort.current?.abort();
@@ -589,7 +623,7 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
                 {styleList.filter((x) => x !== "默认写作要求").map((x) => <option key={x} value={x}>{x}</option>)}
               </select>
             </label>
-            <button className="btn sm" disabled={writing || busyChapter || (!hasPlan && !hasDetailPoints)} title={busyChapter ? "有 AI 任务正在进行中，请等待完成" : hasDetailPoints ? "按章节细纲剧情点写完整章，写作过程实时显示，完成后自动落位" : hasPlan ? "按旧章纲/事件写完整章（兼容）" : "先生成章节细纲，再成章"} onClick={() => void draftWithAI("plan")}>
+            <button className="btn sm" disabled={writing || busyChapter || (!hasPlan && !hasDetailPoints && !hasStoryboard)} title={busyChapter ? "有 AI 任务正在进行中，请等待完成" : hasStoryboard ? "按新分镜细纲/事件写完整章（写前会先做规则检查）" : hasDetailPoints ? "按旧版剧情点细纲写完整章（旧数据兼容）" : hasPlan ? "按旧章纲/事件写完整章（兼容）" : "先生成分镜细纲，再成章"} onClick={() => void draftWithAI("plan")}>
               {writing ? "写作中…" : "🤖 成章"}
             </button>
           </>
@@ -626,11 +660,28 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
           canCheck={Boolean(editor && editor.getText().trim())}
           onCheck={() => void runCheck()}
           showExpand={Boolean(
-            aiWriting && (hasPlan || hasDetailPoints) && validation && !validationStale &&
+            aiWriting && (hasPlan || hasDetailPoints || hasStoryboard) && validation && !validationStale &&
             validation.issues.some((i) => i.code === "WORD_LOW")
           )}
           expandDisabled={writing || busyChapter || checking || polishing || digesting}
           onExpand={() => void draftWithAI("plan", "expand")}
+        />
+      )}
+      {!writing && storyId && (
+        <StoryReviewPanel
+          storyId={storyId}
+          chapterId={chapterId}
+          enabled={storyReviewEnabled}
+          hasContent={wordCount > 0}
+          refreshKey={savedAt}
+          style={styleSel || undefined}
+          onBeforeRun={async () => Boolean(editor && await doSave(editor.getHTML()))}
+          onRevisionApplied={async (r) => {
+            editor?.commands.setContent(r.revised, { emitUpdate: false });
+            setWordCount(r.word_count);
+            if (validationRef.current) setValidationStale(true);
+            setSavedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+          }}
         />
       )}
       {error && <div className="notice error" style={{ marginBottom: 8 }}>{error}</div>}
@@ -746,6 +797,18 @@ export default function ChapterEditor({ chapterId, title, onBack }: Props) {
             </button>
           </div>
         </div>
+      )}
+      {preflight && (
+        <WritingPreflightDialog
+          result={preflight}
+          onCancel={() => { setPreflight(null); setPendingDraft(null); }}
+          onContinue={() => {
+            const p = pendingDraft;
+            setPreflight(null);
+            setPendingDraft(null);
+            if (p) void runDraft(p.pipeline, p.mode);
+          }}
+        />
       )}
     </div>
   );

@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { storyApi } from "../api/client";
 import type { StoryDetail } from "../types";
 
 /**
- * 故事信息恢复为多字段编辑：书名/题材/核心创意/剧情概述/设定与红线/细纲方法/结构架构。
+ * 故事信息恢复为多字段编辑：书名/题材/核心创意/剧情概述/设定与红线/分镜方法论/结构架构。
  * 保存时仍提交原结构化字段；仅用于兼容的旧字段原值保留，不丢数据。
  */
 export default function StoryInfoPanel({
@@ -20,12 +20,24 @@ export default function StoryInfoPanel({
     coreIdea: story.core_idea,
     storyBrief: story.story_brief ?? "",
     storyNotes: story.story_notes,
-    detailMethod: story.detail_method ?? "",
+    storyboardMethod: story.storyboard_method ?? "",
     architecture: story.architecture ?? "volumes"
   });
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [methods, setMethods] = useState<string[]>([]);
+  const [defaultMethod, setDefaultMethod] = useState("默认细纲模版");
   const isSimple = story.mode === "simple";
+
+  useEffect(() => {
+    let alive = true;
+    void fetch("/api/detail-methods").then((r) => r.json()).then((d) => {
+      if (!alive) return;
+      setMethods(Array.isArray(d.methods) ? d.methods : []);
+      setDefaultMethod(d.defaultMethod || "默认细纲模版");
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   const save = async () => {
     setSaving(true);
@@ -41,7 +53,7 @@ export default function StoryInfoPanel({
         volume_idea: story.volume_idea,
         story_notes: form.storyNotes,
         story_template: story.story_template || "",
-        detail_method: form.detailMethod,
+        storyboard_method: form.storyboardMethod,
         architecture: form.architecture
       });
       setMsg("已保存 ✓");
@@ -101,12 +113,15 @@ export default function StoryInfoPanel({
             </select>
           </label>
           <label className="field">
-            <span className="label">🧭 细纲方法</span>
-            <input type="text" value={form.detailMethod} onChange={(e) => setForm({ ...form, detailMethod: e.target.value })} placeholder="留空 = 默认细纲模版" />
+            <span className="label">🎬 默认分镜方法论</span>
+            <select value={form.storyboardMethod} onChange={(e) => setForm({ ...form, storyboardMethod: e.target.value })}>
+              <option value="">跟随默认（{defaultMethod}）</option>
+              {methods.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
           </label>
         </div>
         <div className="card-sub" style={{ fontSize: 12, marginTop: -6 }}>
-          结构架构决定大纲/细纲怎么规划与界面怎么展示；细纲方法填方法模板名，留空使用默认「默认细纲模版」，到章节细纲页可临时切换。
+          结构架构决定大纲/章节怎么规划与界面怎么展示；分镜方法论只服务镜头感分镜细纲。这里设故事默认，生成分镜时也可临时切换；不同题材可各建一套（群像/女频/荒诞/传统等）。
         </div>
 
         <label className="field">

@@ -1,22 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dataRoot } from "../services/storage.js";
+import { parseReviewDetection } from "../review/storyReviewDetection.js";
 
 /**
  * 提示词外置：data/skills/<name>.md（数据卷，可编辑热加载）。
- * - 工作流 Skill：planner / writer / polisher / expander（定向扩写）
+ * - 工作流 Skill：planner / writer / polisher / review（文字与剧情复核）/ expander（定向扩写）
  * 种子放镜像 seeds/skills/，首次使用拷入数据卷；支持占位符 {{xxx}} 注入动态数据。
  * 改文件即时生效（每次调用实时读盘）；saveSkill/resetSkill 供设置页编辑。
  */
 
-export type SkillName = "planner" | "writer" | "polisher" | "expander";
+export type SkillName = "planner" | "writer" | "polisher" | "review" | "expander";
 
-export const SKILL_NAMES: SkillName[] = ["planner", "writer", "polisher", "expander"];
+export const SKILL_NAMES: SkillName[] = ["planner", "writer", "polisher", "review", "expander"];
 
 export const SKILL_LABELS: Record<SkillName, string> = {
   planner: "规划",
   writer: "成章",
   polisher: "润色 / 定稿归纳",
+  review: "文字与剧情复核",
   expander: "扩写",
 };
 
@@ -28,12 +30,12 @@ export const SKILL_LABELS: Record<SkillName, string> = {
 export const SKILL_REQUIRED_TOKENS: Partial<Record<SkillName, string[]>> = {
   writer: [
     "chapter_header", "emotion_section", "story_notes_section", "volume_section",
-    "plan_section", "events_section", "prev_tail_section", "cast_section",
+    "brief_section", "plan_section", "events_section", "prev_tail_section", "cast_section",
     "style_section", "existing_section", "instruction_section", "target_words"
   ],
   expander: [
     "chapter_header", "emotion_section", "story_notes_section", "volume_section",
-    "plan_section", "events_section", "prev_tail_section", "cast_section",
+    "brief_section", "plan_section", "events_section", "prev_tail_section", "cast_section",
     "style_section", "existing_section", "instruction_section", "target_words",
     "target_min_words", "current_words"
   ],
@@ -44,7 +46,8 @@ export const SKILL_REQUIRED_TOKENS: Partial<Record<SkillName, string[]>> = {
 };
 
 export const SKILL_REQUIRED_MODES: Partial<Record<SkillName, string[]>> = {
-  polisher: ["润色", "定稿归纳"]
+  polisher: ["润色", "定稿归纳"],
+  review: ["复核", "复核修订"]
 };
 
 /** 返回缺失的工作流接口；空数组=通过。 */
@@ -62,8 +65,16 @@ export function missingSkillParts(name: SkillName, content: string): string[] {
 
 export function validateSkillContent(name: SkillName, content: string): string | null {
   const missing = missingSkillParts(name, content);
-  if (!missing.length) return null;
-  return `不能保存：工作流注入点缺失（${missing.join("、")}）。这些是动态数据的接口，必须保留；正文规则可以自由修改。`;
+  if (missing.length) {
+    return `不能保存：工作流注入点缺失（${missing.join("、")}）。这些是动态数据的接口，必须保留；正文规则可以自由修改。`;
+  }
+  if (name === "review") {
+    const detection = parseReviewDetection(content);
+    if (detection.errors.length) {
+      return `不能保存：检测标准格式有误（${detection.errors.slice(0, 3).join("；")}）。请检查「## 检测标准」段。`;
+    }
+  }
+  return null;
 }
 
 const SEED_DIR = path.resolve(process.cwd(), "seeds/skills");

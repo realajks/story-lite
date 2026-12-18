@@ -71,6 +71,7 @@ export interface StoryInput {
   default_style?: string; // 默认文风模板名
   story_template?: string; // 故事模板（大纲/细纲结构指导；空=按题材自动命中）
   detail_method?: string;  // 细纲方法论套名（故事默认；空=内置默认「默认细纲模版」）
+  storyboard_method?: string; // 分镜细纲方法论套名（故事默认；空=默认细纲模版）
   planned_volumes?: number; // 计划分卷数（volumes 架构：生成大纲时严格按此分卷；空=AI 按体量自定）
   status?: StoryStatus;
   extra?: Record<string, unknown>;
@@ -116,6 +117,7 @@ function loadFromDir(dir: string): Story | null {
     default_style: meta.default_style ?? DEFAULT_STYLE,
     story_template: meta.story_template ?? "",
     detail_method: meta.detail_method ?? "",
+    storyboard_method: meta.storyboard_method ?? "",
     planned_volumes: typeof meta.planned_volumes === "number" && meta.planned_volumes > 0 ? meta.planned_volumes : undefined,
     status: (meta.status as StoryStatus) ?? "collecting",
     architecture: (meta.architecture as StoryArchitecture) ?? "volumes",
@@ -173,6 +175,7 @@ export async function createStory(input: StoryInput): Promise<Story> {
     default_style: input.default_style ?? DEFAULT_STYLE,
     story_template: input.story_template ?? "",
     detail_method: input.detail_method ?? "",
+    storyboard_method: input.storyboard_method ?? "",
     planned_volumes: typeof input.planned_volumes === "number" && input.planned_volumes > 0 ? input.planned_volumes : undefined,
     status: "collecting",
     architecture: input.architecture ?? defaultArchitecture(input.target_words, input.length_type),

@@ -10,12 +10,13 @@ interface SkillInfo {
   requiredModes: string[];
 }
 
-const MAIN_ORDER = ["planner", "writer", "polisher", "expander"];
+const MAIN_ORDER = ["planner", "writer", "polisher", "review", "expander"];
 
 const MAIN_HINT: Record<string, string> = {
   planner: "planner.md：大纲、卷纲、章纲、引导提问的主方法",
-  writer: "writer.md：主成章、批量、旧版兜底的主方法；落笔纪律、硬规则直接改这里",
+  writer: "writer.md：主成章、批量、旧版兜底的主方法；落笔纪律、交稿方式直接改这里",
   polisher: "polisher.md：润色与定稿归纳两个模式",
+  review: "review.md：文字与剧情复核（含检测标准：评分权重/扫描词表；以及复核修订模式）",
   expander: "expander.md：按体检扩写的主方法"
 };
 
@@ -291,13 +292,13 @@ export default function WritingSettingsPage() {
     <div className="content">
       <h2 style={{ fontSize: 18, marginBottom: 4 }}>写作设置</h2>
       <div className="card-sub" style={{ marginBottom: 12, fontSize: 12 }}>
-        这里放与“怎么写”有关的规则：写作方法、写作要求、文风润色要求、故事模板、细纲方法论。模型、温度、输出上限等仍在 <a href="#/settings">AI 设置</a>。
+        这里放与“怎么写/怎么复核”有关的规则：写作方法（含文字与剧情复核）、写作要求、文风润色要求、故事模板、分镜细纲方法论。模型、温度、输出上限等仍在 <a href="#/settings">AI 设置</a>。
       </div>
 
       <section className="set-col" style={{ marginTop: 0 }}>
         <div className="set-col-head"><span>✍️ 写作方法库</span></div>
         <div className="card-sub" style={{ marginBottom: 8, fontSize: 12 }}>
-          这些是规划、成章、润色、扩写的主规则。落笔纪律、硬规则等正文可直接改。带 <code>{`{{占位符}}`}</code> 的注入点和 <code>## 模式：…</code> 标题是工作流接口，保存时会校验必须保留，否则该段动态数据无法注入。
+          这些是规划、成章、润色、文字与剧情复核、扩写的主规则。落笔纪律、硬规则等正文可直接改。带 <code>{`{{占位符}}`}</code> 的注入点和 <code>## 模式：…</code> 标题是工作流接口，保存时会校验必须保留，否则该段动态数据无法注入。「文字与剧情复核」里的「## 检测标准」控制评分权重与扫描词表。
         </div>
         {skillsMsg && <div className="notice error" style={{ marginBottom: 8 }}>{skillsMsg}</div>}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -334,7 +335,10 @@ export default function WritingSettingsPage() {
       </section>
 
       <section className="set-col" style={{ marginTop: 14 }}>
-        <div className="set-col-head"><span>📋 细纲方法论库</span></div>
+        <div className="set-col-head"><span>📋 分镜细纲方法论库</span></div>
+        <div className="card-sub" style={{ marginBottom: 8, fontSize: 12 }}>
+          只服务镜头感分镜细纲。文件顶部 <code>---</code> 里配置镜头数/标签/强标签/预算容差，正文写方法论；不同题材可各建一套。旧剧情点细纲方法论已归档。
+        </div>
         {mMsg && <div className="notice" style={{ marginBottom: 8, fontSize: 12 }}>{mMsg}</div>}
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
           {mList.map((n) => (
@@ -500,7 +504,10 @@ export default function WritingSettingsPage() {
       {mModal && (
         <div className="modal-mask">
           <div className="sticker-modal skill-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="sticker-modal-head">📋 编辑细纲方法论 · {mModal}</div>
+            <div className="sticker-modal-head">📋 编辑分镜细纲方法论 · {mModal}</div>
+            <div className="card-sub" style={{ marginBottom: 6, fontSize: 12 }}>
+              方法头配置：shots_min / shots_max / tags / strong_tags / budget_tolerance；正文写分镜要求。保存后按文件名作为方法名。
+            </div>
             {mMsg && <div className="notice" style={{ marginBottom: 6, fontSize: 12 }}>{mMsg}</div>}
             <textarea className="ed-input" rows={16} value={mContent} onChange={(e) => setMContent(e.target.value)}
               style={{ width: "100%", boxSizing: "border-box", resize: "vertical", fontFamily: "var(--mono)", fontSize: 12, lineHeight: 1.6 }} />
