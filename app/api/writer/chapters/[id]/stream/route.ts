@@ -5,6 +5,7 @@ import { getChapter } from "@/lib/services/outline";
 import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/services/settings";
 import { startJob, endJob, jobSignal, abortJob, type JobKind } from "@/lib/services/jobs";
 import { runWritingPreflight } from "@/lib/services/writingPreflight";
+import { appendWorkLog, createWorkRun, finishWorkRun, finishWorkStep } from "@/lib/services/workRuns";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -44,6 +45,9 @@ export async function POST(req: NextRequest, { params }: Ctx) {
 
     const enc = new TextEncoder();
     let jobId: string | null = null;
+    let workRunId = "";
+    let workStepId = "";
+    let workFinalized = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const send = (event: string, data: unknown) => {
@@ -56,6 +60,19 @@ export async function POST(req: NextRequest, { params }: Ctx) {
         try {
           const ch = getChapter(id);
           if (!ch) throw new Error("章节不存在");
+          // 保留旧流式接口的兼容性，但同样登记进工作过程中心
+          const run = createWorkRun({
+            kind: "writer",
+            label: `成章 · 第 ${ch.chapter_no} 章《${ch.title || "未命名"}》`,
+            storyId: ch.story_id,
+            chapterId: ch.id,
+            workflow: "writer",
+            model: client.model,
+            managed: true,
+            steps: [{ label: "生成正文", status: "running" }]
+          });
+          workRunId = run.id;
+          workStepId = run.steps[0].id;
           // 登记任务（同章已有成章/规划任务在跑则抛错）；SSE 首帧前完成防重
           const job = startJob({
             kind: "writer" as JobKind,
@@ -63,7 +80,8 @@ export async function POST(req: NextRequest, { params }: Ctx) {
             chapterId: ch.id,
             label: `成章 · 第 ${ch.chapter_no} 章《${ch.title || "未命名"}》`,
             workflow: "writer",
-            model: client.model
+            model: client.model,
+            runId: run.id
           });
           jobId = job.id;
           const signal = jobSignal(job.id);
@@ -75,13 +93,22 @@ export async function POST(req: NextRequest, { params }: Ctx) {
             style: body.style,
             instruction: body.instruction,
             signal,
-            onDelta: (delta) => send("delta", { text: delta }),
-            onPhase: (phase) => send("phase", { phase }),
-            onReason: (rd) => send("reason", { text: rd })
+            onDelta: (delta) => { appendWorkLog(run.id, workStepId, "prose", delta); send("delta", { text: delta }); },
+            onPhase: (phase) => { if (phase === "mapping") appendWorkLog(run.id, workStepId, "info", "正文生成完成，正在按剧情点整理分段"); send("phase", { phase }); },
+            onReason: (rd) => { appendWorkLog(run.id, workStepId, "reasoning", rd); send("reason", { text: rd }); }
           });
+          finishWorkStep(run.id, workStepId, "done", { result: `约 ${result.word_count} 字${result.warnings.length ? ` · ${result.warnings.length} 条提醒` : ""}` });
+          finishWorkRun(run.id, "done", { result: `完成 · ${result.word_count} 字` });
+          workFinalized = true;
           send("done", result);
         } catch (e) {
           const aborted = (e as Error).name === "AbortError" || Boolean(jobId && jobSignal(jobId)?.aborted);
+          if (workRunId && !workFinalized) {
+            const msg = aborted ? "已中断：用户取消了本次生成" : (e as Error).message || "生成失败";
+            finishWorkStep(workRunId, workStepId, aborted ? "cancelled" : "failed", { error: msg });
+            finishWorkRun(workRunId, aborted ? "cancelled" : "failed", { error: msg });
+            workFinalized = true;
+          }
           send("error", { message: aborted ? "已中断：用户取消了本次生成" : (e as Error).message || "生成失败", aborted });
         } finally {
           if (jobId) endJob(jobId);

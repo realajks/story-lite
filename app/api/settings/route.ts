@@ -19,7 +19,8 @@ export async function PUT(req: NextRequest) {
       chapterOutline: z.number().min(0).max(2).optional(),
       writer: z.number().min(0).max(2).optional(),
       polisher: z.number().min(0).max(2).optional(),
-      storyReview: z.number().min(0).max(2).optional()
+      storyReview: z.number().min(0).max(2).optional(),
+      assistant: z.number().min(0).max(2).optional()
     }).optional(),
     maxTokens: z.object({
       material: z.number().min(1).max(65536).optional(),
@@ -28,6 +29,7 @@ export async function PUT(req: NextRequest) {
       writer: z.number().min(1).max(65536).optional(),
       polisher: z.number().min(1).max(65536).optional(),
       storyReview: z.number().min(1).max(65536).optional(),
+      assistant: z.number().min(1).max(65536).optional(),
       characters: z.number().min(1).max(65536).optional(),
       summarize: z.number().min(1).max(65536).optional()
     }).optional(),
@@ -38,7 +40,8 @@ export async function PUT(req: NextRequest) {
       chapterOutline: z.string().optional(),
       writer: z.string().optional(),
       polisher: z.string().optional(),
-      storyReview: z.string().optional()
+      storyReview: z.string().optional(),
+      assistant: z.string().optional()
     }).optional(),
     workflowModel: z.object({
       material: z.string().optional(),
@@ -46,7 +49,8 @@ export async function PUT(req: NextRequest) {
       chapterOutline: z.string().optional(),
       writer: z.string().optional(),
       polisher: z.string().optional(),
-      storyReview: z.string().optional()
+      storyReview: z.string().optional(),
+      assistant: z.string().optional()
     }).optional(),
     workflowEnabled: z.object({
       material: z.boolean().optional(),
@@ -54,7 +58,8 @@ export async function PUT(req: NextRequest) {
       chapterOutline: z.boolean().optional(),
       writer: z.boolean().optional(),
       polisher: z.boolean().optional(),
-      storyReview: z.boolean().optional()
+      storyReview: z.boolean().optional(),
+      assistant: z.boolean().optional()
     }).optional(),
     planAsk: z.boolean().optional(),
     thinking: z.object({
@@ -63,7 +68,8 @@ export async function PUT(req: NextRequest) {
       chapterOutline: z.enum(["auto", "on", "off"]).optional(),
       writer: z.enum(["auto", "on", "off"]).optional(),
       polisher: z.enum(["auto", "on", "off"]).optional(),
-      storyReview: z.enum(["auto", "on", "off"]).optional()
+      storyReview: z.enum(["auto", "on", "off"]).optional(),
+      assistant: z.enum(["auto", "on", "off"]).optional()
     }).optional(),
     digestEnabled: z.boolean().optional(),
     digestCreateCharacters: z.boolean().optional(),

@@ -4,20 +4,21 @@ import AILogsPanel from "../components/AILogsPanel";
 import type { Settings } from "../types";
 import { canDisableThinking, canUseLowEffort } from "../../lib/ai/thinking";
 
-const WORKFLOW_ORDER = ["material", "planner", "chapterOutline", "writer", "polisher"] as const;
+const WORKFLOW_ORDER = ["material", "planner", "chapterOutline", "writer", "polisher", "assistant"] as const;
 const DEFAULT_WORKFLOW_PROVIDER = "deepseek";
 
 // 合并后的工作流分组说明（模型/思考/温度/输出上限/启用状态共用一张卡）
 const WORKFLOW_NOTES: Record<string, string> = {
   planner: "定稿归纳复用本卡片的模型、思考、温度、输出上限与启用状态。",
-  polisher: "文字与剧情复核、按复核报告修订复用本卡片的模型、思考、温度、输出上限与启用状态。"
+  polisher: "文字与剧情复核、按复核报告修订复用本卡片的模型、思考、温度、输出上限与启用状态。",
+  assistant: "AI 助手对话与动作规划使用本卡片的模型、思考、温度与输出上限；不会改变成章、分镜等生成工作流各用各的模型。"
 };
 
-const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, chapterOutline: 0.7, writer: 0.7, polisher: 0.4, storyReview: 0.2 };
+const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, chapterOutline: 0.7, writer: 0.7, polisher: 0.4, storyReview: 0.2, assistant: 0.4 };
 
 // 输出上限默认/下限/标签（与后端 DEFAULT_MAX_TOKENS / MAX_TOKEN_MIN 一致；接口没返回时兜底）
-const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, chapterOutline: 32000, writer: 32000, polisher: 16000, storyReview: 32000, characters: 8000, summarize: 64 };
-const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, chapterOutline: 4096, writer: 4096, polisher: 4096, storyReview: 4096, characters: 4096, summarize: 64 };
+const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, chapterOutline: 32000, writer: 32000, polisher: 16000, storyReview: 32000, assistant: 16384, characters: 8000, summarize: 64 };
+const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, chapterOutline: 4096, writer: 4096, polisher: 4096, storyReview: 4096, assistant: 4096, characters: 4096, summarize: 64 };
 const BUDGET_LABEL: Record<string, string> = { characters: "角色建议", summarize: "便签标题" };
 
 /** 把接口返回的数值表转成可编辑字符串表（展示默认值） */

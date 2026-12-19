@@ -5,6 +5,7 @@ import { getFeatureMaxTokens, getFeatureTemperature } from "../services/settings
 import { readActivePolishRules, readActiveRules } from "./styles.js";
 import { extractStyleTagRules, filterTagRules } from "./styleTags.js";
 import { reviewRevisionSystemPrompt, reviewRevisionUserPrompt } from "../prompts/reviewRevision.js";
+import type { StoryReviewReport } from "../prompts/storyReview.js";
 import { getStoryReview } from "./storyReview.js";
 import { readSkillSection } from "../skills/skills.js";
 import { getStoryboard } from "../services/storyboard.js";
@@ -25,21 +26,33 @@ export interface ReviewRevisionResult {
 export async function reviseChapterFromReview(
   client: AIClient,
   chapterId: string,
-  opts?: { signal?: AbortSignal; style?: string }
+  opts?: {
+    signal?: AbortSignal;
+    style?: string;
+    /** 指定底稿与报告（自动修订的“统一总修订”用：以原稿问题改最高分版本） */
+    source?: { content: string; report: StoryReviewReport };
+  }
 ): Promise<ReviewRevisionResult> {
-  const { signal, style } = opts ?? {};
+  const { signal, style, source } = opts ?? {};
   const ch = getChapter(chapterId);
   if (!ch) throw new Error("章节不存在");
   const view = getChapterContent(chapterId);
-  const original = (view?.user_version || view?.ai_draft || "") ?? "";
+  const original = source?.content ?? ((view?.user_version || view?.ai_draft || "") ?? "");
   if (!original.trim()) throw new Error("本章还没有正文，无法生成修订稿");
 
-  const review = getStoryReview(chapterId);
-  if (!review.report || review.report.status !== "completed") {
-    throw new Error("请先完成文字与剧情复核，再按报告修改正文");
-  }
-  if (review.stale) {
-    throw new Error("复核报告已过期；请先重新复核，再按最新报告修改正文");
+  let report: StoryReviewReport;
+  if (source) {
+    report = source.report;
+    if (report.status !== "completed") throw new Error("复核报告未完成，无法按它修订正文");
+  } else {
+    const review = getStoryReview(chapterId);
+    if (!review.report || review.report.status !== "completed") {
+      throw new Error("请先完成文字与剧情复核，再按报告修改正文");
+    }
+    if (review.stale) {
+      throw new Error("复核报告已过期；请先重新复核，再按最新报告修改正文");
+    }
+    report = review.report;
   }
 
   const storyRulesRaw = readActiveRules(style, 200000);
@@ -63,7 +76,7 @@ export async function reviseChapterFromReview(
           chapterNo: ch.chapter_no,
           title: ch.title || "未命名",
           content: original,
-          report: review.report,
+          report,
           rules,
           tagRules
         })
@@ -86,6 +99,6 @@ export async function reviseChapterFromReview(
     note,
     content_updated_at: view?.updated_at ?? 0,
     word_count: countWords(revised),
-    review_reviewed_at: review.report.reviewed_at
+    review_reviewed_at: report.reviewed_at
   };
 }

@@ -10,6 +10,7 @@
  * - 正文类（writer/polish…）：按 chapterId 互斥。
  */
 import { setLogJob, clearLogJob, setLogStory, clearLogStory } from "./aiLog.js";
+import { createWorkRun, finishWorkRun, setWorkRunJobId, updateAutoRunFromJob } from "./workRuns.js";
 
 export type JobKind =
   | "outline"        // 整书大纲生成
@@ -31,6 +32,8 @@ export type JobKind =
 
 export interface JobInfo {
   id: string;
+  /** 对应的工作过程记录 id（工作状态全屏弹窗用） */
+  runId?: string;
   kind: JobKind;
   storyId: string;
   volumeId?: string;
@@ -111,6 +114,7 @@ export function startJob(input: Omit<JobInfo, "id" | "startedAt">): JobInfo {
   const job: JobInfo = { ...input, id: genId(), startedAt: Date.now() };
   jobs.set(job.id, job);
   aborters.set(job.id, new AbortController());
+  if (job.runId) setWorkRunJobId(job.runId, job.id);
   return job;
 }
 
@@ -198,6 +202,84 @@ export function updateJob(id: string, patch: Partial<Pick<JobInfo, "label" | "pr
   if (patch.progress) j.progress = patch.progress;
 }
 
+function summarizeWorkResult(result: unknown): string | undefined {
+  if (result == null) return undefined;
+  if (typeof result === "string") return result.slice(0, 240);
+  if (typeof result !== "object") return "完成";
+  const obj = result as Record<string, unknown>;
+  const warn = Array.isArray(obj.warnings) && obj.warnings.length ? ` · ${obj.warnings.length} 条提醒` : "";
+  if (typeof obj.work_summary === "string" && obj.work_summary.trim()) {
+    return `${obj.work_summary.trim()}${warn}`;
+  }
+  if (typeof obj.word_count === "number") return `完成 · ${obj.word_count} 字${warn}`;
+  if (Array.isArray(obj.generated)) return `完成 · 生成 ${obj.generated.length} 章${warn}`;
+  if (Array.isArray(obj.saved)) return `完成 · 保存 ${obj.saved.length} 章${warn}`;
+  if (typeof obj.chapters_count === "number") return `完成 · ${obj.chapters_count} 章${warn}`;
+  if (obj.storyboard && typeof obj.storyboard === "object") return "分镜细纲已生成";
+  const report = obj.report as { status?: unknown; score?: { total?: unknown } } | undefined;
+  if (report && typeof report === "object") {
+    const score = report.score && typeof report.score.total === "number" ? ` · ${report.score.total} 分` : "";
+    return report.status === "completed" ? `复核完成${score}` : "复核未完成";
+  }
+  if (Array.isArray(obj.warnings) && obj.warnings.length) return `完成 · ${obj.warnings.length} 条提醒`;
+  return "完成";
+}
+
+/**
+ * 启动一个后台 Job（不等待完成）。返回 job / runId / promise。
+ * - 传入 runId 时由调用方负责创建并管理步骤（批量流水线）；
+ * - 未传 runId 时自动创建一条单步骤工作记录。
+ */
+export function launchJob<T>(
+  input: Omit<JobInfo, "id" | "startedAt">,
+  fn: (
+    update: (patch: Partial<Pick<JobInfo, "label" | "progress">>) => void,
+    signal: AbortSignal
+  ) => Promise<T>
+): { job: JobInfo; runId: string; promise: Promise<T> } {
+  const job = startJob(input);
+  let runId = input.runId;
+  if (!runId) {
+    const run = createWorkRun({
+      kind: input.kind,
+      action: input.action,
+      label: input.label,
+      storyId: input.storyId,
+      volumeId: input.volumeId,
+      chapterId: input.chapterId,
+      model: input.model,
+      workflow: input.workflow,
+      managed: false,
+      steps: [{ label: input.label, status: "running" }]
+    });
+    runId = run.id;
+    job.runId = run.id;
+    setWorkRunJobId(run.id, job.id);
+  }
+  setLogJob(job.id);
+  setLogStory(input.storyId);
+  const promise = (async () => {
+    try {
+      const result = await fn((patch) => {
+        updateJob(job.id, patch);
+        if (runId) updateAutoRunFromJob(runId, patch);
+      }, jobSignal(job.id) as AbortSignal);
+      if (runId) finishWorkRun(runId, "done", { result: summarizeWorkResult(result) });
+      return result;
+    } catch (e) {
+      const message = (e as Error)?.message || "任务失败";
+      const aborted = (e as Error)?.name === "AbortError" || Boolean(jobSignal(job.id)?.aborted) || /已中断|Abort/.test(message);
+      if (runId) finishWorkRun(runId, aborted ? "cancelled" : "failed", { error: message });
+      throw e;
+    } finally {
+      endJob(job.id);
+      clearLogJob();
+      clearLogStory();
+    }
+  })();
+  return { job, runId: runId as string, promise };
+}
+
 /**
  * 包装一次 AI 生成：startJob（同目标冲突抛错）→ fn(update) → finally endJob。
  * fn 可用 update({label,progress}) 实时改写顶部指示条（批量任务用）。
@@ -209,14 +291,5 @@ export async function withJob<T>(
     signal: AbortSignal
   ) => Promise<T>
 ): Promise<T> {
-  const job = startJob(input);
-  setLogJob(job.id);
-  setLogStory(input.storyId);
-  try {
-    return await fn((patch) => updateJob(job.id, patch), jobSignal(job.id) as AbortSignal);
-  } finally {
-    endJob(job.id);
-    clearLogJob();
-    clearLogStory();
-  }
+  return launchJob(input, fn).promise;
 }

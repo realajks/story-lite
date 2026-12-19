@@ -19,6 +19,11 @@ export const STORY_REVIEW_CATEGORIES = [
 
 export const STORY_REVIEW_SEVERITIES = ["critical", "major", "minor", "suggestion"] as const;
 export type StoryReviewSeverity = (typeof STORY_REVIEW_SEVERITIES)[number];
+/**
+ * 系统最多采纳的问题条数。模型偶尔会超过提示词里的 20 条上限；
+ * 这里留出余量并由代码按严重度/置信度截取，避免一次复核因多报几条就整单作废。
+ */
+export const STORY_REVIEW_MAX_ISSUES = 60;
 export const STORY_REVIEW_FAILURE_STAGES = [
   "schema",
   "parse",
@@ -38,7 +43,8 @@ const issueFields = {
   quote: z.string().trim().min(4).max(180).optional(),
   shot_id: z.string().trim().min(1).max(80).optional(),
   scene_index: z.number().int().positive().optional(),
-  source_field: z.string().trim().min(1).max(180),
+  // 模型偶尔漏写来源字段；缺失/为空时由 runStoryReview 归一化为“未注明”，不再整单作废
+  source_field: z.string().trim().max(180).optional(),
   reason: z.string().trim().min(1).max(300),
   suggestion: z.string().trim().min(1).max(300),
   confidence: z.number().min(0).max(1)
@@ -58,7 +64,8 @@ function requireEvidence(
 
 /** AI 输出只允许报告问题，不接受“通过”分数或正文改写内容。 */
 export const storyReviewResultSchema = z.object({
-  issues: z.array(z.object(issueFields).strict().superRefine(requireEvidence)).max(20)
+  // 不在解析阶段限制条数：条数超出由 runStoryReview 截取，防止模型多报几条就整份报告校验失败
+  issues: z.array(z.object(issueFields).strict().superRefine(requireEvidence))
 }).strict();
 
 export const storyReviewScoreSchema = z.object({
@@ -140,8 +147,9 @@ export const storyReviewReportSchema = z.object({
   planning_hash: z.string().regex(/^[a-f0-9]{64}$/),
   issues: z.array(z.object({
     id: z.string().min(1).max(80),
-    ...issueFields
-  }).strict().superRefine(requireEvidence)).max(20),
+    ...issueFields,
+    source_field: z.string().trim().min(1).max(180)
+  }).strict().superRefine(requireEvidence)).max(STORY_REVIEW_MAX_ISSUES),
   score: storyReviewScoreSchema.optional(),
   scoring: storyReviewScoringSnapshotSchema.optional(),
   toxic_scan: storyReviewToxicScanSchema.optional(),
@@ -273,11 +281,11 @@ export function storyReviewOutputContract(): string {
    - paragraph_index 与 quote 至少提供一个；有 paragraph_index 时优先用索引，quote 作为证据摘录。
    - shot_id：可选；只能逐字使用输入 storyboard.shots[].id 里的值。
    - scene_index：可选；从 1 开始，不得超过本章场景/分镜数。
-   - source_field：对应规划来源路径，例如 chapter.summary、storyboard.shots[1].transition_from_prev、chapter.emotion_arc 等，不能为空。
+   - source_field：对应规划来源路径，例如 chapter.summary、storyboard.shots[1].transition_from_prev、chapter.emotion_arc 等；确实无法对应时填“未注明”，不要省略该字段。
    - reason：具体问题及影响，尽量 60 字内，硬上限 240 字。
    - suggestion：可执行的修订建议，尽量 60 字内，硬上限 240 字；不要给出整章重写稿。
    - confidence：0 到 1 之间的数字，例如 0.82；不要用百分比或“高/中/低”。
-3. 数量与取舍（发现阶段宁杀错、勿放过）：最多输出 20 条 issues（现有叙事问题 + ex_post_emotion + ai_flavor + weak_hook 合计）；其中 ex_post_emotion 最多 6 条、ai_flavor 最多 10 条、weak_hook 最多 1 条。有疑点就报，不确定的降低 confidence 并在 reason 中注明“疑似”，不要因为怕误报而省略；同一问题合并为一条，不逐句罗列；优先报告有证据、可定位的问题。
+3. 数量与取舍（发现阶段宁杀错、勿放过）：最多输出 20 条 issues（现有叙事问题 + ex_post_emotion + ai_flavor + weak_hook 合计）；其中 ex_post_emotion 最多 6 条、ai_flavor 最多 10 条、weak_hook 最多 1 条。请按严重度从高到低排序；系统最多接收 60 条、超出会按严重度截取（多报不会导致整份报告作废）。有疑点就报，不确定的降低 confidence 并在 reason 中注明“疑似”，不要因为怕误报而省略；同一问题合并为一条，不逐句罗列；优先报告有证据、可定位的问题。
 4. 无问题时输出 {"issues":[]}；不要输出 pass、总分、词频、全文或其他字段。
 5. 如果信息不足，降低 confidence 并说明疑似，不要编造未提供的分镜、人物或情节；但对正文中确实存在的疑点，不要因为信息不足而漏报。
 6. 动作空间/物理逻辑、事实冲突、事件覆盖等不属于 ai_flavor 专项，按现有叙事类别报告；只有语言/套路/结构层面的 AI 味才用 ai_flavor。`;
@@ -310,7 +318,7 @@ ${body}
 - 逐句检查 ex_post_emotion、ai_flavor 与 weak_hook；词汇类 AI 味/固定句式由系统扫描，不需要你在 issues 中重复，但请按作者默认润色要求检查需要上下文判断的 AI 味套路。
 - 本章正文共 ${paragraphs.length} 段；paragraph_index 不得超过 ${paragraphs.length}。
 ${shotIds.length ? `- 本章有效 shot_id：${shotIds.join("、")}；不要输出列表外的 id。` : "- 本章没有分镜 shot_id，不要输出 shot_id。"}
-- source_field 写明对应的规划来源路径；若有关联分镜，shot_id 必须使用输入里的实际 id。
+- source_field 必须写明对应的规划来源路径；确实无法对应时填“未注明”，不能省略；若有关联分镜，shot_id 必须使用输入里的实际 id。
 - 不要因为规划资料缺少某字段就臆测正文错误；可把信息不足写成低置信度的提醒。
 - 不要自动写回正文，不要提供整章重写。
 - 再次强调：category/severity 必须使用输出契约中的英文枚举值；quote 必须逐字来自正文；不要增加任何额外字段。`;

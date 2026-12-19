@@ -86,15 +86,6 @@ export default function StoryListPage() {
     }
   };
 
-  const exportOne = async (id: string) => {
-    setError("");
-    try {
-      await exportImportApi.exportStory(id);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
   return (
     <div className="content">
       <div style={{ display: "flex", alignItems: "center", marginBottom: 16, gap: 8, flexWrap: "wrap" }}>
@@ -183,11 +174,6 @@ export default function StoryListPage() {
               </div>
             </div>
             <span className={`badge ${s.status}`}>{STATUS_LABEL[s.status] ?? s.status}</span>
-            <button
-              className="btn sm"
-              title="导出此项目为 zip"
-              onClick={(e) => { e.stopPropagation(); void exportOne(s.id); }}
-            >导出</button>
             <button
               className="btn danger sm"
               onClick={(e) => { e.stopPropagation(); void remove(s.id); }}

@@ -3,6 +3,7 @@ import path from "node:path";
 import type { ZodError } from "zod";
 import type { AIClient } from "../ai/client.js";
 import {
+  STORY_REVIEW_MAX_ISSUES,
   storyReviewReportSchema,
   storyReviewResultSchema,
   storyReviewSourceIsStale,
@@ -115,6 +116,11 @@ export async function markStoryReviewIncomplete(
   return { report, stale: false };
 }
 
+/** 自动修订回退最高分版本时，把那一版对应的复核报告一并恢复。 */
+export async function saveStoryReviewReport(chapterId: string, report: StoryReviewReport): Promise<void> {
+  await persistReport(chapterId, report);
+}
+
 /** GET path: read-only report lookup with freshness computed from the current writing context. */
 export function getStoryReview(chapterId: string): StoryReviewView {
   const ctx = buildWritingContext(chapterId);
@@ -219,6 +225,27 @@ function validationFailureReason(kind: "格式" | "定位", errors: string[]): s
   return `复核结果${kind}校验未通过：${first}${more}`.slice(0, 1200);
 }
 
+const REVIEW_SEVERITY_PRIORITY: Record<StoryReviewModelIssue["severity"], number> = {
+  critical: 0,
+  major: 1,
+  minor: 2,
+  suggestion: 3
+};
+
+/** 模型多报几条不应让整轮复核作废：超出上限时按严重度、置信度截取。 */
+function selectReviewIssues(issues: StoryReviewModelIssue[]): StoryReviewModelIssue[] {
+  if (issues.length <= STORY_REVIEW_MAX_ISSUES) return issues;
+  const selected = [...issues]
+    .sort((a, b) =>
+      REVIEW_SEVERITY_PRIORITY[a.severity] - REVIEW_SEVERITY_PRIORITY[b.severity] ||
+      b.confidence - a.confidence ||
+      (a.paragraph_index ?? 0) - (b.paragraph_index ?? 0)
+    )
+    .slice(0, STORY_REVIEW_MAX_ISSUES);
+  console.warn(`[storyReview] 模型返回 ${issues.length} 条问题，已按严重度截取前 ${STORY_REVIEW_MAX_ISSUES} 条。`);
+  return selected;
+}
+
 function rawOutputMeta(raw: string): Pick<StoryReviewFailureExtra, "raw_output" | "raw_output_truncated"> {
   if (!raw) return {};
   const limit = 20000;
@@ -272,7 +299,8 @@ export async function runStoryReview(
       return { report, stale: false };
     }
 
-    const locErrors = locationErrors(parsed.data.issues, ctx, paragraphs);
+    const selectedIssues = selectReviewIssues(parsed.data.issues);
+    const locErrors = locationErrors(selectedIssues, ctx, paragraphs);
     if (locErrors.length) {
       const report = incompleteReport(ctx, validationFailureReason("定位", locErrors), {
         failure_stage: "location",
@@ -283,8 +311,9 @@ export async function runStoryReview(
       return { report, stale: false };
     }
 
-    const issues: StoryReviewIssue[] = parsed.data.issues.map((issue, index) => ({
+    const issues: StoryReviewIssue[] = selectedIssues.map((issue, index) => ({
       ...issue,
+      source_field: issue.source_field?.trim() || "未注明",
       id: `issue-${index + 1}`
     }));
     const toxicScan = scanStoryReviewConnectors(paragraphs, detection);

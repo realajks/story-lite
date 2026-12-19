@@ -16,12 +16,12 @@ export const PROVIDER_LABELS: Record<ProviderName, string> = {
 };
 
 /** 功能环节（温度/输出上限统一按工作流名做键，避免 detect/polish 与 UI 键错位的历史 bug） */
-export type FeatureName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview";
+export type FeatureName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview" | "assistant";
 
 /** 工作流（每个工作流可指定不同大模型提供方） */
-export type WorkflowName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview";
+export type WorkflowName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview" | "assistant";
 
-export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "chapterOutline", "writer", "polisher", "storyReview"];
+export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "chapterOutline", "writer", "polisher", "storyReview", "assistant"];
 
 export const WORKFLOW_LABELS: Record<WorkflowName, string> = {
   material: "资料分析",
@@ -29,7 +29,8 @@ export const WORKFLOW_LABELS: Record<WorkflowName, string> = {
   chapterOutline: "章纲 / 细纲",
   writer: "成章",
   polisher: "润色 / 文字与剧情复核",
-  storyReview: "文字与剧情复核（旧）"
+  storyReview: "文字与剧情复核（旧）",
+  assistant: "AI 辅助"
 };
 
 /** 各功能环节默认温度（InkOS 经验：执行型低温保确定性，创作型高温） */
@@ -39,7 +40,8 @@ export const DEFAULT_PER_FEATURE: Record<FeatureName, number> = {
   chapterOutline: 0.7,
   writer: 0.7,
   polisher: 0.4,
-  storyReview: 0.2
+  storyReview: 0.2,
+  assistant: 0.4
 };
 
 // ===== 思考模式（模型思考开关）=====
@@ -56,7 +58,7 @@ export const THINKING_MODE_LABELS: Record<ThinkingMode, string> = {
 export type BudgetKey = WorkflowName | "characters" | "summarize";
 
 export const BUDGET_KEYS: BudgetKey[] = [
-  "material", "planner", "chapterOutline", "writer", "polisher", "storyReview", "characters", "summarize"
+  "material", "planner", "chapterOutline", "writer", "polisher", "storyReview", "assistant", "characters", "summarize"
 ];
 
 export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
@@ -66,6 +68,7 @@ export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
   writer: 32000,    // 成章（整章 + 推理；推理模型思维也占额度）
   polisher: 16000,  // 润色
   storyReview: 32000, // 结构化文字与剧情复核报告（推理型模型的思考也占输出额度）
+  assistant: 16384, // AI 助手对话 + 动作 JSON（复杂内容调整留足输出）
   characters: 8000, // 角色建议（AI 出 4-10 个角色）
   summarize: 64     // 便签标题（本就只要一句话）
 };
@@ -78,6 +81,7 @@ export const MAX_TOKEN_MIN: Record<BudgetKey, number> = {
   writer: 4096,
   polisher: 4096,
   storyReview: 4096,
+  assistant: 4096,
   characters: 4096,
   summarize: 64
 };
@@ -338,7 +342,8 @@ export function settingsForClient(): Record<string, unknown> {
       chapterOutline: featMap.chapterOutline ?? DEFAULT_PER_FEATURE.chapterOutline,
       writer: featMap.writer ?? DEFAULT_PER_FEATURE.writer,
       polisher: featMap.polisher ?? DEFAULT_PER_FEATURE.polisher,
-      storyReview: featMap.storyReview ?? DEFAULT_PER_FEATURE.storyReview
+      storyReview: featMap.storyReview ?? DEFAULT_PER_FEATURE.storyReview,
+      assistant: featMap.assistant ?? DEFAULT_PER_FEATURE.assistant
     },
     maxTokens,
     maxTokenDefaults: { ...DEFAULT_MAX_TOKENS },
@@ -354,6 +359,7 @@ export function settingsForClient(): Record<string, unknown> {
       planner: s.workflowEnabled?.planner !== false,
       chapterOutline: s.workflowEnabled?.chapterOutline !== false,
       writer: s.workflowEnabled?.writer !== false,
+      assistant: s.workflowEnabled?.assistant !== false,
       polisher: s.workflowEnabled?.polisher !== false,
       // 复核已并入「润色 / 文字与剧情复核」工作流，旧字段跟随 polisher 供旧页面兼容
       storyReview: s.workflowEnabled?.polisher !== false

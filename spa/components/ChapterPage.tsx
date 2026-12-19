@@ -1,18 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { outlineApi, digestApi, storyReviewApi } from "../api/client";
+import { outlineApi, jobsApi } from "../api/client";
 import type { Chapter, Story, WritingPreflightResult } from "../types";
 import StoryboardPanel from "./StoryboardPanel";
 import WritingPreflightDialog from "./WritingPreflightDialog";
 import StoryReviewPanel from "./StoryReviewPanel";
-import { useJobs, jobBusy, useJobEndRefresh } from "../hooks/useJobs";
+import { useJobs, jobBusy, refreshJobs, useJobEndRefresh } from "../hooks/useJobs";
 import ChapterFormFields, { chapterFormFrom, chapterFormPayload, type ChapterFormValues } from "./ChapterFormFields";
 
 /**
  * 章节页（点左侧章名进入）：顶部章节概要；下方左右两栏可拖拽调宽——
- * 左：正文栏。点「🤖 成章」= 重写：先清空旧稿（服务端 .legacy 留档可回滚），
- *    瀑布流直接在正文栏逐字填充，完成后正文栏即新稿（可点 ✏️ 进入全屏编辑器修改）。
+ * 左：正文栏。点「🤖 成章」= 重写：旧稿留档后后台生成，过程看顶部工作过程弹窗，
+ *    完成后正文栏自动刷新为新稿（可点 ✏️ 进入全屏编辑器修改）。
  * 右：章节分镜细纲（StoryboardPanel）。成章统一读取新分镜优先、旧细纲兼容的上下文。
  */
 export default function ChapterPage({
@@ -31,8 +31,6 @@ export default function ChapterPage({
   const dragRef = useRef<{ startX: number; startPct: number } | null>(null);
   // ===== 成章（流式）=====
   const [aiWriting, setAiWriting] = useState(false);
-  const [digestEnabled, setDigestEnabled] = useState(true);
-  const [autoStoryReview, setAutoStoryReview] = useState(false);
   const [storyReviewEnabled, setStoryReviewEnabled] = useState(true);
   const [styleList, setStyleList] = useState<string[]>([]);
   const [styleSel, setStyleSel] = useState("");
@@ -47,43 +45,19 @@ export default function ChapterPage({
   const busyWriter = jobBusy(jobs, { storyId: story.id, chapterId, kind: "writer" });
   // 精确匹配本章 writer 任务（busyWriter 还包含同章其它正文任务，用于按钮禁用）
   const writerJobRunning = jobs.some((j) => j.kind === "writer" && j.storyId === story.id && j.chapterId === chapterId);
-  const [streamText, setStreamText] = useState("");
-  const [streamPhase, setStreamPhase] = useState<"thinking" | "prose" | "mapping">("thinking");
+  const autoReviewJobRunning = jobs.some(
+    (j) => j.kind === "story_review" && j.action === "auto_fix" && j.storyId === story.id && j.chapterId === chapterId
+  );
   const [genMsg, setGenMsg] = useState("");
   // 章设定编辑（单章架构下也可单独改某章）
   const [chEditOpen, setChEditOpen] = useState(false);
   const [chForm, setChForm] = useState<ChapterFormValues>(chapterFormFrom());
   const [chSaving, setChSaving] = useState(false);
   const [chMsg, setChMsg] = useState("");
-  const streamAbort = useRef<AbortController | null>(null);
-  const bodyBoxRef = useRef<HTMLDivElement | null>(null);
-  // 流式增量先攒 ref，定时批量刷屏（~16 次/秒），避免逐片重渲染长文导致画面冻结
-  const streamPending = useRef("");
-  const reasonPending = useRef("");
-  const gotText = useRef(false);
-  const [streamReason, setStreamReason] = useState("");
-  const [reasonOpen, setReasonOpen] = useState(true);
-  const streamDrain = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleStoryboardChange = useCallback((has: boolean) => {
     setHasStoryboard(has);
     setStoryboardRevision((v) => v + 1);
   }, []);
-  const scheduleStreamFlush = () => {
-    if (streamDrain.current) return;
-    streamDrain.current = setTimeout(() => {
-      streamDrain.current = null;
-      if (streamPending.current) {
-        const chunk = streamPending.current;
-        streamPending.current = "";
-        setStreamText((t) => t + chunk);
-      }
-      if (reasonPending.current) {
-        const rchunk = reasonPending.current;
-        reasonPending.current = "";
-        setStreamReason((t) => t + rchunk);
-      }
-    }, 60);
-  };
 
   const load = async () => {
     setLoading(true);
@@ -108,6 +82,11 @@ export default function ChapterPage({
   useJobEndRefresh(writerJobRunning && !writing, async () => {
     await load();
     await onChanged();
+    setGenMsg("成章任务已结束，正文已刷新；过程与结果可在顶部工作状态栏查看。");
+  });
+  useJobEndRefresh(autoReviewJobRunning, async () => {
+    await load();
+    await onChanged();
   });
 
   useEffect(() => {
@@ -126,8 +105,6 @@ export default function ChapterPage({
         const sData = await fetch("/api/settings").then((r) => r.json());
         if (cancelled) return;
         setAiWriting(sData.aiWriting === true);
-        setDigestEnabled(sData.digestEnabled !== false);
-        setAutoStoryReview(sData.autoStoryReview === true);
         // 复核与润色共用「润色 / 文字与剧情复核」工作流（enabled 跟随 polisher）
         setStoryReviewEnabled(sData.workflowEnabled?.polisher !== false);
       } catch { /* ignore */ }
@@ -150,21 +127,6 @@ export default function ChapterPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [story.id, styleList]);
 
-  // 瀑布流自动滚到底（正文栏本身是滚动容器；思考过程变化时也跟随）
-  useEffect(() => {
-    const el = bodyBoxRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [streamText, streamPhase, streamReason, reasonOpen]);
-  const reasonBoxRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const el = reasonBoxRef.current;
-    if (el && reasonOpen) el.scrollTop = el.scrollHeight;
-  }, [streamReason, reasonOpen]);
-
-  useEffect(() => () => {
-    if (streamDrain.current) clearTimeout(streamDrain.current);
-  }, []);
-
   const onDividerDown = (e: ReactMouseEvent) => {
     e.preventDefault();
     dragRef.current = { startX: e.clientX, startPct: leftPct };
@@ -186,131 +148,39 @@ export default function ChapterPage({
   const ch = chapter;
   const canWrite = hasDetailPoints || hasStoryboard || Boolean(ch?.plan && ch.plan.events?.length);
   const body = content?.hasUser ? content.user_version : content?.hasAi ? content.ai_draft : "";
+  const writerActive = writing || writerJobRunning;
 
   /**
-   * 🤖 成章 = 重写：正文栏有旧稿先确认 → 清空旧稿（服务端 .legacy 留档）→
-   * 正文栏变空白，SSE 瀑布流直接在正文栏逐字填充 → 完成后正文栏即新稿。
+   * 🤖 成章 = 重写：正文栏有旧稿先确认 → 服务端留档旧稿并后台生成；
+   * 过程（思考链/正文滚动）在顶部工作状态栏的全屏弹窗查看，完成后正文栏自动刷新。
    */
   const runDraft = async (pipeline: "legacy" | "plan" = "plan") => {
-    if (!ch || writing) return;
+    if (!ch || writing || writerJobRunning) return;
     const hadOld = Boolean(body);
     if (hadOld && !window.confirm("正文栏已有旧稿。成章会先清空旧稿再全新生成（旧稿自动留档，可回滚）。确定继续？")) return;
     setWriting(true);
     setGenMsg("");
-    if (streamDrain.current) { clearTimeout(streamDrain.current); streamDrain.current = null; }
-    streamPending.current = "";
-    reasonPending.current = "";
-    gotText.current = false;
-    setStreamText("");
-    setStreamReason("");
-    setReasonOpen(true);
-    setStreamPhase("thinking");
-    const ctrl = new AbortController();
-    streamAbort.current = ctrl;
     try {
-      // 1) 成章：清空旧稿并刷新 → 正文栏空白
-      if (hadOld) {
-        await fetch(`/api/chapters/${chapterId}/content/clear`, { method: "POST" });
-        await load();
-      }
-      // 2) 流式生成（正文栏此刻为空，瀑布流直接落位）
-      const res = await fetch(`/api/writer/chapters/${chapterId}/stream`, {
+      const res = await fetch(`/api/writer/chapters/${chapterId}/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction: "", style: styleSel || undefined, pipeline }),
-        signal: ctrl.signal
+        body: JSON.stringify({ instruction: "", style: styleSel || undefined, pipeline })
       });
-      if (!res.ok || !res.body) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error ?? "生成失败");
-      }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let frame: { event: string; data: string } | null = null;
-      const commit = () => {
-        if (!frame) return;
-        const { event, data } = frame;
-        frame = null;
-        if (event === "delta") {
-          try {
-            const j = JSON.parse(data) as { text?: string };
-            if (j.text) {
-              if (!gotText.current) { gotText.current = true; setReasonOpen(false); }
-              setStreamPhase("prose");
-              streamPending.current += j.text;
-              scheduleStreamFlush();
-            }
-          } catch { /* ignore */ }
-        } else if (event === "reason") {
-          try {
-            const j = JSON.parse(data) as { text?: string };
-            if (j.text) {
-              reasonPending.current += j.text;
-              scheduleStreamFlush();
-            }
-          } catch { /* ignore */ }
-        } else if (event === "phase") {
-          try {
-            const j = JSON.parse(data) as { phase?: string };
-            if (j.phase === "mapping") setStreamPhase("mapping");
-          } catch { /* ignore */ }
-        } else if (event === "error") {
-          let msg = "生成失败";
-          try {
-            const j = JSON.parse(data) as { message?: string };
-            if (j.message) msg = j.message;
-          } catch { /* 默认 */ }
-          throw new Error(msg);
-        }
-      };
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl).replace(/\r$/, "");
-          buf = buf.slice(nl + 1);
-          if (line === "") { commit(); continue; }
-          if (line.startsWith("event:")) {
-            if (!frame) frame = { event: line.slice(6).trim(), data: "" };
-          } else if (line.startsWith("data:")) {
-            if (frame) frame.data += (frame.data ? "\n" : "") + line.slice(5).trimStart();
-          }
-        }
-      }
-      commit();
-      // 3) 服务端已把新稿落库：刷新正文栏显示
+      const d = await res.json().catch(() => ({})) as { error?: string };
+      if (!res.ok) throw new Error(d.error ?? "启动成章失败");
       await load();
-      setGenMsg(`已按「成章」工作流设置 · 写作要求「${styleSel || "默认写作要求"}」${pipeline === "plan" ? "按统一写作上下文" : ""}全新成章${hadOld ? "（旧稿已清空留档）" : ""}。点 ✏️ 全屏编辑可继续修改。`);
-      // 定稿归纳自动执行（总开关开启时；失败静默不阻断成章结果）
-      try { if (digestEnabled) await digestApi.run(chapterId); } catch { /* 归纳失败不提示（可在编辑器手动再试） */ }
-      // 成章后自动文字与剧情复核（默认关闭；只读报告，不改正文；复核工作流关闭时跳过）
-      try {
-        if (autoStoryReview && storyReviewEnabled) await storyReviewApi.run(chapterId);
-      } catch { /* 复核失败不阻断成章；复核面板会显示未完成状态 */ }
-      await onChanged();
+      setGenMsg("已开始成章（后台运行）。可在顶部工作状态栏查看思考与正文过程；完成后正文会自动刷新。");
+      refreshJobs();
     } catch (e) {
-      const aborted = (e as Error).name === "AbortError" || ctrl.signal.aborted;
-      if (aborted) {
-        setGenMsg(hadOld ? "已停止生成：旧稿已清空留档，正文栏为空。可再次成章或手动写作。" : "已停止生成（未写入）。");
-      } else {
-        setGenMsg((e as Error).message);
-      }
+      setGenMsg((e as Error).message || "启动成章失败");
     } finally {
       setWriting(false);
-      setStreamText("");
-      setStreamPhase("thinking");
-      if (streamDrain.current) { clearTimeout(streamDrain.current); streamDrain.current = null; }
-      streamPending.current = "";
-      reasonPending.current = "";
     }
   };
 
   /** 写前先做只读规则检查；有阻断/提醒时先展示，由作者决定返回修改或继续 */
   const draftWithAI = async (pipeline: "legacy" | "plan" = "plan") => {
-    if (!ch || writing) return;
+    if (!ch || writing || writerJobRunning) return;
     setPendingDraft({ pipeline });
     try {
       const res = await fetch(`/api/writer/chapters/${chapterId}/preflight`, { method: "POST" });
@@ -328,7 +198,13 @@ export default function ChapterPage({
     }
   };
 
-  const stopDraft = () => streamAbort.current?.abort();
+  const stopDraft = () => {
+    const job = jobs.find((j) => j.kind === "writer" && j.storyId === story.id && j.chapterId === chapterId);
+    if (!job) return;
+    void jobsApi.abort(job.id)
+      .then(() => refreshJobs())
+      .catch((e) => setGenMsg((e as Error).message || "中断失败"));
+  };
 
   const openChEdit = () => {
     if (!ch) return;
@@ -406,7 +282,7 @@ export default function ChapterPage({
           <div className="card" style={{ height: "100%" }}>
             <div className="card-title" style={{ fontSize: 14 }}>
               📖 正文
-              {writing ? (
+              {writerActive ? (
                 <span className="badge draft">AI 写作中…</span>
               ) : content?.hasUser ? (
                 <span className="badge confirmed">你的稿/导入稿</span>
@@ -432,17 +308,17 @@ export default function ChapterPage({
                   onClick={() => void draftWithAI("plan")}>
                   {writing || busyWriter ? "写作中…" : "🤖 成章"}
                 </button>
-                {writing && (
-                  <button className="btn sm" onClick={stopDraft} disabled={!writing}>停止</button>
+                {writerActive && (
+                  <button className="btn sm" onClick={stopDraft} disabled={!writerJobRunning}>停止</button>
                 )}
                 {genMsg && <span style={{ fontSize: 12, color: "var(--text-dim)" }}>{genMsg}</span>}
                 {writerJobRunning && !writing && (
-                  <span style={{ fontSize: 12, color: "var(--text-dim)" }}>本章正在成章（后台运行），完成后会自动刷新…</span>
+                  <span style={{ fontSize: 12, color: "var(--text-dim)" }}>本章正在成章（后台运行），思考与正文过程见顶部工作状态栏；完成后自动刷新…</span>
                 )}
               </div>
             )}
 
-            {!loading && !writing && (
+            {!loading && !writerActive && (
               <StoryReviewPanel
                 storyId={story.id}
                 chapterId={chapterId}
@@ -457,38 +333,14 @@ export default function ChapterPage({
             {/* 正文栏：成章时 = 瀑布流逐字填充；平时 = 现有正文 / 空态 */}
             <div
               className="chapter-page-body"
-              style={{ cursor: writing ? "default" : "pointer" }}
-              onClick={writing ? undefined : onEdit}
-              title={writing ? undefined : "点击进入全屏编辑器修改正文"}
-              ref={bodyBoxRef}
+              style={{ cursor: writerActive ? "default" : "pointer" }}
+              onClick={writerActive ? undefined : onEdit}
+              title={writerActive ? undefined : "点击进入全屏编辑器修改正文"}
             >
               {loading ? <div className="ed-stat">加载中…</div> :
-                writing || streamText ? (
-                  <>
-                    {streamReason.length > 0 && reasonOpen && (
-                      <div className="ed-reason-block" style={{ marginBottom: 8 }}>
-                        <div className="ed-reason-head" onClick={() => setReasonOpen((v) => !v)}>{reasonOpen ? "🧠 思考过程（点击收起）" : "🧠 思考过程（点击展开）"}</div>
-                        <div className="ed-reason" ref={reasonBoxRef}>{streamReason}</div>
-                      </div>
-                    )}
-                    {streamReason.length > 0 && !reasonOpen && streamPhase !== "thinking" && (
-                      <div style={{ marginBottom: 6 }}>
-                        <button className="btn sm" style={{ padding: "1px 8px" }} onClick={() => setReasonOpen(true)}>🧠 已思考 {streamReason.replace(/\s/g, "").length} 字 · 展开</button>
-                      </div>
-                    )}
-                    {!streamText && streamPhase === "thinking" && !streamReason && (
-                      <div className="ed-stat" style={{ marginBottom: 6 }}>AI 构思中（若支持会在此显示思考过程），正文即将出现……</div>
-                    )}
-                    {streamPhase === "mapping" && (
-                      <div className="ed-stat" style={{ marginBottom: 6 }}>正文完成，正在按剧情点整理分段……</div>
-                    )}
-                    <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                      {streamText}
-                      <span className="ed-stream-cursor">▍</span>
-                    </div>
-                  </>
-                ) :
-                  body ? <div dangerouslySetInnerHTML={{ __html: body }} /> :
+                writerActive ? (
+                  <div className="notice info">⏳ 成章进行中。思考过程与滚动正文请在顶部工作状态栏查看；完成后这里会自动刷新。</div>
+                ) : body ? <div dangerouslySetInnerHTML={{ __html: body }} /> :
                     <div className="empty" style={{ padding: "30px 0" }}>
                       本章还没有正文。点上方「🤖 成章」让 AI 对照右栏章节细纲现写，或点击这里进入编辑器手动写作 / 在「资料起稿」导入已写正文。
                     </div>}

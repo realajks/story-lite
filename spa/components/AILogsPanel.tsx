@@ -8,6 +8,7 @@ const WORKFLOW_LABEL: Record<string, string> = {
   writer: "成章",
   polisher: "润色 / 文字与剧情复核",
   storyReview: "文字与剧情复核（旧）",
+  assistant: "AI 辅助",
   "": "—"
 };
 

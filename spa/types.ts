@@ -208,9 +208,153 @@ export interface StoryReviewApplyResult {
   word_count: number;
 }
 
+export type WorkRunStatus = "running" | "done" | "failed" | "cancelled";
+export type WorkStepStatus = "waiting" | "running" | "done" | "failed" | "skipped" | "cancelled";
+
+export interface WorkStep {
+  id: string;
+  label: string;
+  stage?: string;
+  chapterId?: string;
+  chapterNo?: number;
+  chapterTitle?: string;
+  status: WorkStepStatus;
+  progress?: { current: number; total: number; chapterNo?: number; chapterTitle?: string };
+  result?: string;
+  error?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  model?: string;
+  workflow?: string;
+  logs?: { reasoning?: string; prose?: string; info?: string[] };
+}
+
+export interface WorkRun {
+  id: string;
+  jobId?: string;
+  kind: string;
+  action?: string;
+  label: string;
+  storyId?: string;
+  volumeId?: string;
+  chapterId?: string;
+  model?: string;
+  workflow?: string;
+  status: WorkRunStatus;
+  startedAt: number;
+  finishedAt?: number;
+  steps: WorkStep[];
+  result?: string;
+  error?: string;
+  managed?: boolean;
+}
+
+export interface AssistantActionOutcome {
+  type: string;
+  summary: string;
+  status: "ok" | "error";
+  result?: string;
+  error?: string;
+}
+
+export interface AssistantChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  at: number;
+  actions?: AssistantActionOutcome[];
+  pending?: boolean;
+}
+
+export interface AssistantPendingView {
+  id: string;
+  createdAt: number;
+  reply: string;
+  actions: { type: string; summary: string; destructive: boolean }[];
+}
+
+export interface AssistantStatus {
+  enabled: boolean;
+  ready: boolean;
+  model?: string;
+  reason?: string;
+}
+
+export interface AssistantChatResponse {
+  messages: AssistantChatMessage[];
+  pending: AssistantPendingView | null;
+  changed: boolean;
+  status: AssistantStatus;
+}
+
 export interface StoryReviewView {
   report: StoryReviewReport | null;
   stale: boolean;
+}
+
+export interface StoryReviewAutoVersion {
+  /** 0=原稿，N=第 N 轮修订后的版本 */
+  round: number;
+  score: number;
+  max_score: number;
+  word_count: number;
+  note?: string;
+  reviewed_at: number;
+  content_hash: string;
+  /** 这次复核发现的问题（全部留档；最终统一总修订只取 round=0） */
+  issues: StoryReviewIssue[];
+}
+
+export interface StoryReviewAutoFinalRevision {
+  attempted: boolean;
+  applied: boolean;
+  base_round: number | null;
+  issue_source_round: number | null;
+  issue_count: number;
+  score?: number;
+  max_score?: number;
+  word_count?: number;
+  issues?: StoryReviewIssue[];
+  message: string;
+}
+
+export interface StoryReviewAutoHistory {
+  schema_version: 1;
+  started_at: number;
+  finished_at?: number;
+  target: number;
+  max_rounds: number;
+  reached: boolean;
+  restored_best: boolean;
+  /** 已评分版本中分数最高者 */
+  best_round: number | null;
+  /** 最终留在正文里的版本 */
+  chosen_round: number | null;
+  message: string;
+  versions: StoryReviewAutoVersion[];
+  final_unified?: StoryReviewAutoFinalRevision;
+}
+
+export interface StoryReviewAutoResult extends StoryReviewView {
+  /** 已完成的修订轮数（每轮 = 复核 + 一次写回正文） */
+  rounds: number;
+  /** 目标综合评分 */
+  target: number;
+  /** 最终评分是否达到目标 */
+  reached: boolean;
+  /** 本次是否改动并写回过正文 */
+  applied: boolean;
+  /** 结束原因与结果说明 */
+  message: string;
+  /** 结束时正文 HTML 与版本信息，供编辑器刷新 */
+  content: string;
+  updated_at: number;
+  word_count: number;
+  /** 每版修改的评分记录与最终选中的版本 */
+  history: StoryReviewAutoHistory;
+  best_round: number | null;
+  chosen_round: number | null;
+  restored_best: boolean;
 }
 
 export interface Chapter {
@@ -536,7 +680,7 @@ export interface Settings {
   provider: string;
   providers: Record<string, ProviderInfo>;
   temperature: number;
-  perFeature?: { material: number; planner: number; chapterOutline: number; writer: number; polisher: number; storyReview: number };
+  perFeature?: { material: number; planner: number; chapterOutline: number; writer: number; polisher: number; storyReview: number; assistant: number };
   maxTokens?: Record<string, number>;
   maxTokenDefaults?: Record<string, number>;
   maxTokenMin?: Record<string, number>;

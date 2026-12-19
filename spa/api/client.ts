@@ -1,5 +1,5 @@
 import type {
-  AnalysisState, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyboard, StoryboardMethodConfig, Storyline, StorylineList, StoryReviewApplyResult, StoryReviewRevision, StoryReviewView, SynopsisBeat, Volume
+  AnalysisState, AssistantChatResponse, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyboard, StoryboardMethodConfig, Storyline, StorylineList, StoryReviewApplyResult, StoryReviewAutoHistory, StoryReviewAutoResult, StoryReviewRevision, StoryReviewView, SynopsisBeat, Volume, WorkRun
 } from "../types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -143,6 +143,14 @@ export const storyReviewApi = {
     req<StoryReviewView>(`/writer/chapters/${chapterId}/review`),
   run: (chapterId: string) =>
     req<StoryReviewView>(`/writer/chapters/${chapterId}/review`, { method: "POST" }),
+  /** 自动复核修订：复核 → 低于 85 分则按报告修订并写回 → 再复核，直到达标或达到轮数上限 */
+  auto: (chapterId: string, style?: string) =>
+    req<StoryReviewAutoResult>(`/writer/chapters/${chapterId}/review/auto`, {
+      method: "POST",
+      body: JSON.stringify(style ? { style } : {})
+    }),
+  autoHistory: (chapterId: string) =>
+    req<{ history: StoryReviewAutoHistory | null }>(`/writer/chapters/${chapterId}/review/auto`),
   revise: (chapterId: string, style?: string) =>
     req<StoryReviewRevision>(`/writer/chapters/${chapterId}/review/revise`, {
       method: "POST",
@@ -548,6 +556,28 @@ export const jobsApi = {
   list: () => req<{ jobs: JobInfo[]; now: number }>("/jobs"),
   /** 中断一个正在运行的任务（AI 推理立刻取消） */
   abort: (id: string) => req<{ ok: boolean; job?: JobInfo }>(`/jobs/${encodeURIComponent(id)}/abort`, { method: "POST" })
+};
+
+export const workApi = {
+  list: (limit = 50) => req<{ runs: WorkRun[] }>(`/work/runs?limit=${limit}`),
+  get: (id: string) => req<{ run: WorkRun }>(`/work/runs/${encodeURIComponent(id)}`),
+  abort: (id: string) => req<{ ok: true }>(`/work/runs/${encodeURIComponent(id)}/abort`, { method: "POST" })
+};
+
+export const assistantApi = {
+  get: (storyId: string) => req<AssistantChatResponse>(`/stories/${encodeURIComponent(storyId)}/assistant`),
+  send: (storyId: string, message: string) => req<AssistantChatResponse>(`/stories/${encodeURIComponent(storyId)}/assistant`, {
+    method: "POST",
+    body: JSON.stringify({ message })
+  }),
+  confirm: (storyId: string, pendingId: string) => req<AssistantChatResponse>(`/stories/${encodeURIComponent(storyId)}/assistant/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ pendingId })
+  }),
+  cancel: (storyId: string, pendingId: string) => req<AssistantChatResponse>(`/stories/${encodeURIComponent(storyId)}/assistant/cancel`, {
+    method: "POST",
+    body: JSON.stringify({ pendingId })
+  })
 };
 
 // ===== AI 请求日志（token 消耗统计）=====

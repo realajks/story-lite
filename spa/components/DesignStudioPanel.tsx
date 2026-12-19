@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { exportImportApi } from "../api/client";
+import ExportManuscriptDialog from "./ExportManuscriptDialog";
 
 /**
  * 设计稿导入/导出（固定模板 Markdown）：
@@ -37,10 +39,12 @@ interface JobInfo {
 
 export default function DesignStudioPanel({
   storyId,
+  storyTitle,
   hasStructure,
   onChanged
 }: {
   storyId: string;
+  storyTitle?: string;
   /** 当前故事是否已有卷章（导入会清空、旧目录留档） */
   hasStructure: boolean;
   onChanged: () => Promise<void>;
@@ -55,6 +59,8 @@ export default function DesignStudioPanel({
   const [job, setJob] = useState<JobInfo | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [expBusy, setExpBusy] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [zipBusy, setZipBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -186,6 +192,18 @@ export default function DesignStudioPanel({
 
   const toggle = (k: keyof typeof options) => setOptions((o) => ({ ...o, [k]: !o[k] }));
 
+  const exportZip = async () => {
+    setZipBusy(true);
+    try {
+      await exportImportApi.exportStory(storyId);
+      setMsg({ kind: "success", text: "项目 zip 已开始下载（备份 / 迁移用）。" });
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message || "导出项目失败" });
+    } finally {
+      setZipBusy(false);
+    }
+  };
+
   return (
     <div className="content">
       <h2 style={{ fontSize: 17, marginBottom: 6 }}>📥 设计稿 · 导入 / 导出</h2>
@@ -195,6 +213,22 @@ export default function DesignStudioPanel({
       </div>
 
       {msg && <div className={`notice ${msg.kind}`} style={{ whiteSpace: "pre-line" }}>{msg.text}</div>}
+
+      <div className="card">
+        <div className="card-title">📦 项目导出</div>
+        <div className="card-sub">
+          导出成稿正文（txt / markdown，适合投稿和外部排版）或导出项目 zip（备份 / 迁移）。其他页面不再显示这两个入口。
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+          <button className="btn primary" onClick={() => setExportOpen(true)} title="把整本已写正文导出为 txt / markdown">
+            📖 导出正文
+          </button>
+          <button className="btn" onClick={() => void exportZip()} disabled={zipBusy} title="导出此项目为 zip（备份 / 迁移用，不是成稿）">
+            {zipBusy ? "导出中…" : "导出项目"}
+          </button>
+          <span className="ed-stat">正文导出按卷 → 章顺序；项目导出包含故事数据与设置，用于备份或迁移。</span>
+        </div>
+      </div>
 
       <div className="card">
         <div className="card-title">
@@ -340,6 +374,13 @@ export default function DesignStudioPanel({
             </div>
           )}
         </div>
+      )}
+      {exportOpen && (
+        <ExportManuscriptDialog
+          storyId={storyId}
+          storyTitle={storyTitle || ""}
+          onClose={() => setExportOpen(false)}
+        />
       )}
     </div>
   );

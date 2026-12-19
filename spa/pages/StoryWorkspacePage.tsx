@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject } from "react";
-import { outlineApi, storyApi, exportImportApi } from "../api/client";
+import { outlineApi, storyApi } from "../api/client";
 import type { StoryDetail, OutlineTree } from "../types";
 import StoryInfoPanel from "../components/StoryInfoPanel";
 import OverviewPanel from "../components/OverviewPanel";
@@ -10,9 +10,9 @@ import CharactersPanel from "../components/CharactersPanel";
 import VolumeNotes from "../components/VolumeNotes";
 import ForeshadowPanel from "../components/ForeshadowPanel";
 import DesignStudioPanel from "../components/DesignStudioPanel";
+import AssistantPanel from "../components/AssistantPanel";
 import StorylinesPanel from "../components/StorylinesPanel";
 import ChapterPage from "../components/ChapterPage";
-import ExportManuscriptDialog from "../components/ExportManuscriptDialog";
 import { useJobs, useJobEndRefresh } from "../hooks/useJobs";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -31,6 +31,7 @@ type View =
   | { kind: "foreshadows" }
   | { kind: "storylines" }
   | { kind: "materials" }
+  | { kind: "assistant" }
   | { kind: "overview" }
   | { kind: "volume"; volumeId: string }
   | { kind: "detail"; chapterId: string }
@@ -43,8 +44,6 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
   const [error, setError] = useState("");
   const [treeHidden, setTreeHidden] = useState(() => localStorage.getItem("st-tree-hide") === "1");
   const [loading, setLoading] = useState(true);
-  /** 导出正文对话框 */
-  const [exportOpen, setExportOpen] = useState(false);
   /** 卷级折叠：volumeId → 是否收起其章节列表（默认展开；切故事重置） */
   const [volCollapsed, setVolCollapsed] = useState<Record<string, boolean>>({});
   /** 卷页/章细纲页右侧便签栏收起（持久化） */
@@ -183,6 +182,13 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
           <span className="no">📥</span>
           <span className="t">设计稿导入</span>
         </div>
+        <div
+          className={`tree-ch ${view.kind === "assistant" ? "active" : ""}`}
+          onClick={() => setView({ kind: "assistant" })}
+        >
+          <span className="no">🤖</span>
+          <span className="t">AI 助手</span>
+        </div>
         {!isSimple && <>{storylinesItem}{foreshadowsItem}</>}
         <div
           className={`tree-ch ${view.kind === "characters" ? "active" : ""}`}
@@ -290,16 +296,6 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
             </span>
           </h2>
           <div style={{ flex: 1 }} />
-          <button
-            className="btn sm primary"
-            onClick={() => setExportOpen(true)}
-            title="把整本已写正文导出为 txt / markdown（给人读、投稿用）"
-          >📖 导出正文</button>
-          <button
-            className="btn sm"
-            onClick={() => void exportImportApi.exportStory(storyId).catch((e) => setError((e as Error).message))}
-            title="导出此项目为 zip（备份 / 迁移用，不是成稿）"
-          >导出项目</button>
           <a
             className="btn sm"
             href={`#/story/${storyId}`}
@@ -331,7 +327,11 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
         {view.kind === "storylines" && <StorylinesPanel storyId={storyId} />}
 
         {view.kind === "materials" && (
-          <DesignStudioPanel storyId={storyId} hasStructure={(tree?.volumes?.length ?? 0) > 0} onChanged={onChanged} />
+          <DesignStudioPanel storyId={storyId} storyTitle={story.title || ""} hasStructure={(tree?.volumes?.length ?? 0) > 0} onChanged={onChanged} />
+        )}
+
+        {view.kind === "assistant" && (
+          <AssistantPanel storyId={storyId} onChanged={onChanged} />
         )}
 
         {view.kind === "volume" && (
@@ -393,13 +393,6 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
         )}
       </div>
 
-      {exportOpen && (
-        <ExportManuscriptDialog
-          storyId={storyId}
-          storyTitle={story.title || ""}
-          onClose={() => setExportOpen(false)}
-        />
-      )}
     </div>
   );
 }

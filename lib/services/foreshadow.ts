@@ -6,8 +6,8 @@ import { uid } from "../db/index.js";
 
 /**
  * 伏笔管理（v0.1）：每故事一个 foreshadows.json（顶层，与 notes.json 同级）。
- * 便签只读原则：条目的诞生/呼应/修改全部经由细纲（AI 生成或手动编辑剧情点）驱动，
- * 本模块只提供存储 + 查询 + 同步原语，不提供直接编辑入口。
+ * 便签只读原则（UI 层）：条目的诞生/呼应/修改默认经由细纲（AI 生成或手动编辑剧情点）驱动，
+ * 本模块只提供存储 + 查询 + 同步原语；仅受控的 AI 助手可通过 updateForeshadowContent 改伏笔文字（不动埋设章与呼应）。
  *
  * 条目：
  *   { id, story_id, volume_id, chapter_id, plot_point_id,
@@ -344,6 +344,19 @@ export function syncFromPlotPoints(
     }
   }
   if (changed.size > 0) writeAll(storyId, list);
+}
+
+/** 修改单条伏笔的内容（只改文字，不动埋设位置与呼应记录；由作者或受控助手调用） */
+export function updateForeshadowContent(id: string, content: string): { ok: boolean; reason?: string } {
+  const loc = locateEntry(id);
+  if (!loc) return { ok: false, reason: "伏笔不存在" };
+  const text = (content ?? "").trim();
+  if (!text) return { ok: false, reason: "伏笔内容不能为空" };
+  const entry = loc.list[loc.idx];
+  entry.content = text.slice(0, 1000);
+  entry.updated_at = Date.now();
+  writeJSON(path.join(loc.dir, "foreshadows.json"), loc.list);
+  return { ok: true };
 }
 
 /** 永久删除单条搁置伏笔（含其记录；未搁置/已有呼应的不允许，防误删历史） */

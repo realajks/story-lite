@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { outlineApi, settingsApi, storylineApi } from "../api/client";
+import { jobsApi, outlineApi, settingsApi, storylineApi } from "../api/client";
 import PlanAskModal from "./PlanAskModal";
 import StorylineMini from "./StorylineMini";
-import { useJobs, jobBusy } from "../hooks/useJobs";
+import { useJobs, jobBusy, refreshJobs, useJobEndRefresh } from "../hooks/useJobs";
 import type { Chapter, OutlineTree, Story, Storyline, SynopsisBeat, Volume } from "../types";
 import ChapterFormFields, { chapterFormFrom, chapterFormPayload, type ChapterFormValues } from "./ChapterFormFields";
 
@@ -15,22 +15,28 @@ interface VolumeFormValues {
   chapterCount: string;
 }
 
-interface BatchPreflightChapter {
-  chapter_id: string;
-  volume_no: number;
-  chapter_no: number;
-  title: string;
-  source: string;
-  blocked: boolean;
-  blocking: { code: string; field: string; message: string }[];
-  warnings: { code: string; field: string; message: string }[];
+interface BatchPipelinePreview {
+  volume: { id: string; vol_no: number; title: string };
+  selected: { id: string; chapter_no: number; title: string; has_content: boolean }[];
+  skippedLocked: { id: string; chapter_no: number; title: string }[];
 }
 
-interface BatchPreflightResult {
-  chapters: BatchPreflightChapter[];
-  blocking_count: number;
-  warning_count: number;
-}
+const BATCH_STAGE_OPTIONS = [
+  { value: "outline", label: "章纲" },
+  { value: "storyboard", label: "分镜" },
+  { value: "prose", label: "正文" },
+  { value: "audit", label: "审计" }
+] as const;
+type BatchStopStage = typeof BATCH_STAGE_OPTIONS[number]["value"];
+const BATCH_STAGE_SCOPE: Record<BatchStopStage, string> = {
+  outline: "只生成章设定并逐章做 AI 分析；旧正文、旧分镜保持不动。",
+  storyboard: "生成章设定、分析并逐章生成分镜细纲；旧正文会清理留档，不生成新正文。",
+  prose: "生成章纲、分镜并逐章成章，最后逐章定稿归纳；不开启评分修订。",
+  audit: "生成章纲、分镜、逐章成章，再逐章评分修订（未达标继续），最后逐章定稿归纳。"
+};
+const BATCH_STAGE_LABEL: Record<BatchStopStage, string> = {
+  outline: "章纲", storyboard: "分镜", prose: "正文", audit: "审计"
+};
 
 function volumeFormFrom(v: Volume | undefined, includeRange: boolean): VolumeFormValues {
   return {
@@ -69,15 +75,30 @@ export default function VolumePanel({
   const [synthOpen, setSynthOpen] = useState(false);
   const [synthIntent, setSynthIntent] = useState("");
   const [synthBusy, setSynthBusy] = useState(false);
-  /** 批量生成正文弹层/表单 */
+  /** 批量成章弹层/表单 */
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
-  const [batchForm, setBatchForm] = useState({ startId: "", count: "3", skipExisting: true, withDetail: true, instruction: "", style: "" });
+  const [batchForm, setBatchForm] = useState<{
+    startId: string;
+    count: string;
+    style: string;
+    targetPlot: string;
+    specifiedPlot: string;
+    stopStage: BatchStopStage;
+    instruction: string;
+  }>({
+    startId: "",
+    count: "3",
+    style: "",
+    targetPlot: "",
+    specifiedPlot: "",
+    stopStage: "prose",
+    instruction: ""
+  });
   const [batchStyles, setBatchStyles] = useState<string[]>([]);
   const [batchErr, setBatchErr] = useState("");
-  const [batchPreflight, setBatchPreflight] = useState<BatchPreflightResult | null>(null);
-  const [batchPreflightBusy, setBatchPreflightBusy] = useState(false);
-  const [stopRequested, setStopRequested] = useState(false);
+  const [batchPreview, setBatchPreview] = useState<BatchPipelinePreview | null>(null);
+  const [batchPreviewBusy, setBatchPreviewBusy] = useState(false);
   const [saving, setSaving] = useState<"save" | "regen" | null>(null);
   /** 故事线（本卷聚焦线候选；null=未加载） */
   const [storylines, setStorylines] = useState<Storyline[]>([]);
@@ -92,9 +113,40 @@ export default function VolumePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vol?.id]);
   const jobs = useJobs();
+  // 批量弹层内实时预检：显示将重写哪些未锁定章、哪些锁定章会跳过
+  useEffect(() => {
+    if (!batchOpen || !vol || !batchForm.startId) { setBatchPreview(null); return; }
+    const n = Math.round(Number(batchForm.count));
+    if (!Number.isFinite(n) || n < 1 || n > 50) { setBatchPreview(null); return; }
+    let cancelled = false;
+    setBatchPreviewBusy(true);
+    setBatchErr("");
+    fetch("/api/writer/batch/pipeline/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ storyId: story.id, volumeId: vol.id, startChapterId: batchForm.startId, count: n })
+    })
+      .then(async (res) => {
+        const d = await res.json().catch(() => ({})) as BatchPipelinePreview & { error?: string };
+        if (!res.ok) throw new Error(d.error ?? "预检失败");
+        if (!cancelled) setBatchPreview({ volume: d.volume, selected: d.selected, skippedLocked: d.skippedLocked });
+      })
+      .catch((e) => {
+        if (!cancelled) { setBatchPreview(null); setBatchErr((e as Error).message || "预检失败"); }
+      })
+      .finally(() => { if (!cancelled) setBatchPreviewBusy(false); });
+    return () => { cancelled = true; };
+  }, [batchOpen, vol?.id, batchForm.startId, batchForm.count, story.id]);
   const busyPlan = jobBusy(jobs, { storyId: story.id }); // 同故事规划类任务在跑
   const busyThisVol = jobBusy(jobs, { storyId: story.id, volumeId: vol?.id ?? "" }); // 本卷任务在跑
   const [msg, setMsg] = useState<{ kind: "info" | "error" | "success" | "warn"; text: string } | null>(null);
+  useJobEndRefresh(
+    jobs.some((j) => j.kind === "batch_writer" && j.storyId === story.id && (!j.volumeId || j.volumeId === vol?.id)),
+    async () => {
+      await onChanged();
+      setMsg({ kind: "info", text: "批量成章任务已结束，本卷已刷新；过程与结果可在顶部工作状态栏查看。" });
+    }
+  );
   const [askOpen, setAskOpen] = useState(false);
   const [regenIntent, setRegenIntent] = useState<string | undefined>(undefined);
   // 生成前问答总开关（默认开）
@@ -132,6 +184,12 @@ export default function VolumePanel({
   const chapters = vol.chapters ?? [];
   const isFirstVol = vol.vol_no === 1;
   const summaryChars = form.summary.trim().length;
+  const batchStage = batchForm.stopStage;
+  const batchStageLabel = BATCH_STAGE_LABEL[batchStage];
+  const batchStageScope = BATCH_STAGE_SCOPE[batchStage];
+  const batchStageIndex = BATCH_STAGE_OPTIONS.findIndex((o) => o.value === batchStage);
+  const batchWritesProse = batchStage === "prose" || batchStage === "audit";
+  const batchContentCount = batchPreview?.selected.filter((c) => c.has_content).length ?? 0;
   const batchJob = jobs.find((j) => j.storyId === story.id && j.kind === "batch_writer");
   const batchRunning = batchBusy || Boolean(batchJob);
   const batchProgressText = batchJob?.progress
@@ -195,10 +253,12 @@ export default function VolumePanel({
     }
   };
 
-  /** 打开批量成章弹层：起始章默认本卷第一章 */
+  /** 打开批量成章弹层：起始章默认本卷第一个未锁定章 */
   const openBatch = () => {
-    setBatchForm((f) => ({ ...f, startId: chapters[0]?.id ?? "", style: story.default_style ?? "" }));
-    setBatchPreflight(null);
+    const firstUnlocked = chapters.find((c) => !c.locked)?.id ?? chapters[0]?.id ?? "";
+    setBatchForm((f) => ({ ...f, startId: firstUnlocked, style: story.default_style ?? "", stopStage: "prose" }));
+    setBatchErr("");
+    setBatchPreview(null);
     setBatchOpen(true);
     // 文风：与单章编辑器同一套数据源
     void fetch("/api/styles/templates").then((r) => r.json())
@@ -206,118 +266,64 @@ export default function VolumePanel({
       .catch(() => setBatchStyles([]));
   };
 
-  /** 批量生成正文：请求会等到整批结束；期间顶部指示条显示「正在生成第 X 章正文（i/N）」 */
+  /** 启动批量流水线（后台运行，过程看顶部工作过程全屏弹窗） */
   const startBatch = async () => {
     const n = Math.round(Number(batchForm.count));
     if (!batchForm.startId) { setMsg({ kind: "error", text: "请选择起始章。" }); return; }
     if (!Number.isFinite(n) || n < 1 || n > 50) { setMsg({ kind: "error", text: "生成章数需为 1–50 的整数。" }); return; }
+    const selected = batchPreview?.selected.length ?? n;
+    const skip = batchPreview?.skippedLocked.length ?? 0;
+    const names = batchPreview?.selected.slice(0, 10).map((c) => "第 " + c.chapter_no + " 章").join("、") || "本批未锁定章节";
+    const chosen = names + (selected > 10 ? " 等" : "");
+    const stage = batchForm.stopStage;
+    const stageLabel = BATCH_STAGE_LABEL[stage];
+    const scope = BATCH_STAGE_SCOPE[stage];
+    if (!window.confirm(
+      "将执行到「" + stageLabel + "」阶段：" + scope + "\n\n"
+      + "本批处理 " + selected + " 个未锁定章节；"
+      + (skip ? "已锁定章节 " + skip + " 个将跳过且不修改；" : "")
+      + "目标章节：" + chosen + "。"
+      + "\n旧内容按所选阶段自动留档。"
+      + "\n\n确定开始批量成章？"
+    )) return;
     setBatchBusy(true);
     setBatchErr("");
-    setStopRequested(false);
     setMsg(null);
     try {
-      const res = await fetch("/api/writer/batch", {
+      const res = await fetch("/api/writer/batch/pipeline", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           storyId: story.id,
+          volumeId: vol.id,
           startChapterId: batchForm.startId,
           count: n,
-          instruction: batchForm.instruction,
+          targetPlot: batchForm.targetPlot,
+          specifiedPlot: batchForm.specifiedPlot,
+          stopStage: stage,
           style: batchForm.style || undefined,
-          skipExisting: batchForm.skipExisting,
-          withDetail: batchForm.withDetail
+          instruction: batchForm.instruction
         })
       });
-      const d = await res.json().catch(() => ({})) as {
-        error?: string;
-        result?: {
-          generated: { chapter_no: number; title: string; word_count: number }[];
-          skipped: { chapter_no: number; title: string }[];
-          failed?: { chapter_no: number; title: string; error: string };
-          warnings: string[];
-          total_words: number;
-          stopped_reason?: string;
-        };
-      };
-      if (!res.ok || !d.result) throw new Error(d.error ?? "批量生成失败");
-      const r = d.result;
-      const lines = [
-        `批量成章完成：生成 ${r.generated.length} 章${r.skipped.length ? `，跳过 ${r.skipped.length} 章（已有正文）` : ""}，合计约 ${r.total_words} 字。`
-      ];
-      if (r.generated.length) lines.push("已生成：" + r.generated.map((c) => `第 ${c.chapter_no} 章《${c.title}》${c.word_count} 字`).join("；"));
-      if (r.failed) lines.push(`第 ${r.failed.chapter_no} 章《${r.failed.title}》生成失败：${r.failed.error}。已停止；修好后可从该章继续。`);
-      if (r.stopped_reason === "no_more_chapters") lines.push("已到全书最后一章，未达到设定章数。");
-      if (r.stopped_reason === "all_skipped") lines.push("范围内可用的章都已有正文，已全部跳过；如需重写请取消勾选「跳过已有正文」。");
-      if (r.stopped_reason === "cancelled") lines.push("已按请求停止：当前章写完后停止，未继续下一章。");
-      if (r.warnings?.length) lines.push("提醒：" + r.warnings.join("；"));
+      const d = await res.json().catch(() => ({})) as { error?: string };
+      if (!res.ok) throw new Error(d.error ?? "启动批量成章失败");
       setBatchOpen(false);
-      setMsg({ kind: r.failed || r.warnings?.length ? "warn" : "success", text: lines.join("\n") });
-      await onChanged();
+      setMsg({ kind: "info", text: "批量成章已启动（后台运行，执行到「" + stageLabel + "」阶段，锁定章已跳过）。过程与每章结果见顶部工作状态栏；完成后会自动刷新本卷。" });
+      refreshJobs();
     } catch (e) {
-      const msg = (e as Error).message || "批量生成失败";
-      // 连接中断 ≠ 任务失败：服务端会在后台继续写完（进度看顶部指示灯 / 本页进度条）
-      let stillRunning = false;
-      try {
-        const jr = await fetch("/api/jobs").then((r) => r.json()) as { jobs?: { kind?: string; storyId?: string }[] };
-        stillRunning = Boolean(jr.jobs?.some((j) => j.kind === "batch_writer" && j.storyId === story.id));
-      } catch { /* 连 /api/jobs 都拿不到就按失败处理 */ }
-      setBatchErr(msg);
-      setBatchOpen(false); // 不再把人卡在弹层里
-      setMsg({
-        kind: stillRunning ? "warn" : "error",
-        text: stillRunning
-          ? `与服务器的连接中断了，但批量任务仍在后台继续（进度见下方提示条或顶部指示灯）。\n断开原因：${msg}\n已生成的章节都已保存，不受影响。`
-          : msg
-      });
+      setBatchErr((e as Error).message || "启动批量成章失败");
     } finally {
       setBatchBusy(false);
     }
   };
 
-  /** 批量前规则检查；有阻断/提醒时先展示，再由作者决定继续 */
-  const runBatch = async () => {
-    const n = Math.round(Number(batchForm.count));
-    if (!batchForm.startId) { setMsg({ kind: "error", text: "请选择起始章。" }); return; }
-    if (!Number.isFinite(n) || n < 1 || n > 50) { setMsg({ kind: "error", text: "生成章数需为 1–50 的整数。" }); return; }
-    setBatchPreflightBusy(true);
-    setBatchErr("");
-    try {
-      const res = await fetch("/api/writer/batch/preflight", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          storyId: story.id,
-          startChapterId: batchForm.startId,
-          count: n,
-          skipExisting: batchForm.skipExisting
-        })
-      });
-      const data = await res.json().catch(() => ({})) as BatchPreflightResult & { error?: string };
-      if (!res.ok) throw new Error(data.error ?? "批量写前检查失败");
-      if ((data.blocking_count ?? 0) > 0 || (data.warning_count ?? 0) > 0) {
-        setBatchPreflight(data);
-        return;
-      }
-      await startBatch();
-    } catch (e) {
-      setBatchErr((e as Error).message);
-    } finally {
-      setBatchPreflightBusy(false);
-    }
-  };
-
-  /** 请求停止批量：当前章写完后停止 */
+  /** 请求中断批量（立即取消当前 AI 请求，已生成内容按步骤保留） */
   const stopBatch = async () => {
+    if (!batchJob) return;
     try {
-      const res = await fetch("/api/writer/batch/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ storyId: story.id })
-      });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({})) as { error?: string }).error ?? "请求失败");
-      setStopRequested(true);
-      setMsg({ kind: "info", text: "已请求停止：当前章写完后停止（不会留下半章）。" });
+      await jobsApi.abort(batchJob.id);
+      refreshJobs();
+      setMsg({ kind: "info", text: "已请求中断批量成章；当前进行中的 AI 请求会立即取消。" });
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
     }
@@ -657,13 +663,13 @@ export default function VolumePanel({
         <div className="notice info" style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
           <span className="spinner" />
           <div style={{ flex: 1 }}>
-            {batchProgressText ?? "批量生成正文启动中…"}
+            {batchProgressText ?? "批量成章启动中…"}
             <div style={{ fontSize: 12, marginTop: 4 }}>
-              任务在服务端串行执行，完成后自动刷新；中途可关闭页面，回来仍可在顶部看到进度。
+              任务在服务端串行执行；点击顶部工作状态栏可展开全部步骤、等待/完成/失败状态与思考/正文过程。完成后自动刷新本卷。
             </div>
           </div>
-          <button className="btn sm" onClick={() => void stopBatch()} disabled={stopRequested}>
-            {stopRequested ? "已请求停止…" : "⏹ 停止"}
+          <button className="btn sm" onClick={() => void stopBatch()} disabled={Boolean(batchJob?.aborting)}>
+            {batchJob?.aborting ? "中断中…" : "⏹ 中断"}
           </button>
         </div>
       )}
@@ -688,8 +694,8 @@ export default function VolumePanel({
               className="btn sm"
               onClick={openBatch}
               disabled={batchRunning || busyPlan || busyThisVol}
-              title="从起始章开始，按卷→章顺序连续生成 N 章正文；已有正文的章默认跳过，缺细纲的章可先自动补细纲"
-            >🖊 批量生成正文</button>
+              title="按严格顺序批量生成：章设定 → 章设定分析 → 分镜细纲 → 成章；可逐章评分修订与定稿归纳；锁定章跳过"
+            >🖊 批量成章</button>
             <button className="btn sm primary" onClick={openCreateChapter}>＋ 手动新建章节</button>
           </div>
           {chapters.length > 0 && (
@@ -811,28 +817,29 @@ export default function VolumePanel({
         </div>
       )}
 
-      {/* 批量生成正文弹层 */}
+      {/* 批量成章弹层 */}
       {batchOpen && (
         <div style={{ position: "fixed", inset: 0, background: "var(--modal-mask)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }}>
-          <div className="card" style={{ width: 640, maxWidth: "94vw", maxHeight: "90vh", overflowY: "auto" }}>
-            <div className="card-title">🖊 批量生成正文 · 第 {vol.vol_no} 卷</div>
+          <div className="card" style={{ width: 720, maxWidth: "94vw", maxHeight: "90vh", overflowY: "auto" }}>
+            <div className="card-title">🖊 批量成章 · 第 {vol.vol_no} 卷</div>
             <div className="card-sub">
-              从起始章开始，按「卷→章」顺序连续生成 N 章正文（本卷不够会续到下一卷）。每章约 1–3 分钟；顶部指示条会显示「正在生成第 X 章正文（i/N）」。
-              已有正文的章默认跳过且不计入章数；缺细纲的章可先自动补细纲（质量更稳，但更慢）。
+              严格按顺序执行：章纲（批量章设定 + 逐章 AI 分析）→ 分镜细纲 → 正文成章（含逐章定稿归纳）→ 审计（逐章评分修订到 85 分）。
               <br />
-              <b>运行中可以随时关闭本窗口</b>：任务在服务端继续，进度看卷视图的提示条或顶部指示灯。
+              用下面的滑块选择<b>执行到哪个阶段</b>；未选到的后续阶段不会执行。<b>锁定章只作参考、不修改、不计数</b>。运行中可关闭此窗口，全部步骤与等待/完成/失败状态在顶部工作状态栏展开查看。
+              <br />
+              批量成章读取<b>已保存</b>的卷总纲与关键节点；如果刚才修改了卷总纲，请先点「仅保存总纲」再启动。
             </div>
             <div className="row">
               <label className="field">
                 <span className="label">起始章</span>
                 <select className="ed-input" value={batchForm.startId} onChange={(e) => setBatchForm((f) => ({ ...f, startId: e.target.value }))}>
                   {chapters.map((c) => (
-                    <option key={c.id} value={c.id}>第 {c.chapter_no} 章《{c.title || "未命名"}》</option>
+                    <option key={c.id} value={c.id}>第 {c.chapter_no} 章《{c.title || "未命名"}》{c.locked ? "（已锁定，跳过）" : ""}</option>
                   ))}
                 </select>
               </label>
               <label className="field">
-                <span className="label">生成章数（1–50）</span>
+                <span className="label">生成章数（1–50，锁定章跳过不计）</span>
                 <input
                   type="number"
                   min={1}
@@ -842,97 +849,123 @@ export default function VolumePanel({
                 />
               </label>
             </div>
+            <div className="field" style={{ marginTop: 2 }}>
+              <span className="label">执行到哪个阶段（拖动滑块）</span>
+              <input
+                type="range"
+                min={0}
+                max={BATCH_STAGE_OPTIONS.length - 1}
+                step={1}
+                value={batchStageIndex < 0 ? 0 : batchStageIndex}
+                onChange={(e) => {
+                  const option = BATCH_STAGE_OPTIONS[Number(e.target.value)];
+                  if (option) setBatchForm((f) => ({ ...f, stopStage: option.value }));
+                }}
+                style={{ width: "100%", accentColor: "var(--accent)", cursor: "pointer" }}
+              />
+              <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                {BATCH_STAGE_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={`btn sm ${batchStage === option.value ? "primary" : ""}`}
+                    style={{ flex: 1, fontSize: 12, padding: "2px 6px" }}
+                    onClick={() => setBatchForm((f) => ({ ...f, stopStage: option.value }))}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <div className="ed-stat" style={{ marginTop: 6, whiteSpace: "normal", lineHeight: 1.7 }}>
+                当前：<b>{batchStageLabel}</b> 阶段 — {batchStageScope}
+                <br />
+                写作要求与写作附加要求只在「正文 / 审计」阶段生效。
+              </div>
+            </div>
+            <label className="field">
+              <span className="label">写到哪个剧情（本批收束目标）</span>
+              <textarea
+                className="ed-input"
+                rows={3}
+                value={batchForm.targetPlot}
+                onChange={(e) => setBatchForm((f) => ({ ...f, targetPlot: e.target.value }))}
+                placeholder="例：写到主角进入内门、发现师父秘密为止。不填则按卷总纲和本批章数自然推进。"
+              />
+            </label>
+            {(vol.synopsis_beats ?? []).length > 0 && (
+              <details style={{ marginBottom: 10 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--text-dim)" }}>参考本卷已保存总纲关键节点（{(vol.synopsis_beats ?? []).length} 条）</summary>
+                <div style={{ marginTop: 6, fontSize: 12, color: "var(--text-dim)", whiteSpace: "pre-wrap", maxHeight: 160, overflowY: "auto" }}>
+                  {(vol.synopsis_beats ?? []).map((b) => b.seq + ". " + b.title + "：" + b.event).join("\n")}
+                </div>
+              </details>
+            )}
+            <label className="field">
+              <span className="label">指定剧情内容（可选；AI 会拆分进本批各章并补充衔接，不会整段照抄）</span>
+              <textarea
+                className="ed-input"
+                rows={3}
+                value={batchForm.specifiedPlot}
+                onChange={(e) => setBatchForm((f) => ({ ...f, specifiedPlot: e.target.value }))}
+                placeholder="例：第 3 章发现密信；第 4 章与师长对峙；第 5 章逃出山门。可自由补充事件、转折、对白或必须落实的要求。"
+              />
+            </label>
             <div className="row">
               <label className="field">
-                <span className="label">写作要求（整批统一）</span>
-                <select className="ed-input" value={batchForm.style} onChange={(e) => setBatchForm((f) => ({ ...f, style: e.target.value }))}>
+                <span className="label">写作要求（正文 / 审计阶段使用）</span>
+                <select className="ed-input" value={batchForm.style} disabled={!batchWritesProse}
+                  title={!batchWritesProse ? "停在章纲/分镜阶段时不会使用写作要求" : undefined}
+                  onChange={(e) => setBatchForm((f) => ({ ...f, style: e.target.value }))}>
                   <option value="">故事默认（{story.default_style || "默认写作要求"}）</option>
                   {batchStyles.filter((x) => x !== "默认写作要求").map((x) => <option key={x} value={x}>{x}</option>)}
                   <option value="默认写作要求">默认写作要求</option>
                 </select>
               </label>
             </div>
-            <label className="field" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input
-                type="checkbox"
-                style={{ width: "auto" }}
-                checked={batchForm.skipExisting}
-                onChange={(e) => setBatchForm((f) => ({ ...f, skipExisting: e.target.checked }))}
-              />
-              <span className="label" style={{ margin: 0 }}>跳过已有正文的章（推荐；跳过的不计入章数）</span>
-            </label>
-            <label className="field" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input
-                type="checkbox"
-                style={{ width: "auto" }}
-                checked={batchForm.withDetail}
-                onChange={(e) => setBatchForm((f) => ({ ...f, withDetail: e.target.checked }))}
-              />
-              <span className="label" style={{ margin: 0 }}>缺细纲剧情点的章先生成细纲（推荐；失败会降级为按章概要写）</span>
-            </label>
             <label className="field">
-              <span className="label">每章附加要求（可选，会原样传给成章提示词）</span>
+              <span className="label">写作附加要求（可选，正文 / 审计阶段传给成章步骤）</span>
               <textarea
                 className="ed-input"
                 rows={3}
                 value={batchForm.instruction}
+                disabled={!batchWritesProse}
                 onChange={(e) => setBatchForm((f) => ({ ...f, instruction: e.target.value }))}
                 placeholder="例：保持冷峻克制的叙述；每章结尾留一个具体钩子；不要写大段内心独白。"
               />
             </label>
+            {batchPreviewBusy && <div className="ed-stat" style={{ marginBottom: 8 }}>正在预检本批章节…</div>}
+            {batchPreview && (
+              <div className="notice info" style={{ whiteSpace: "pre-line", fontSize: 12 }}>
+                {"执行到「" + batchStageLabel + "」阶段：" + batchStageScope}
+                {"\n本批处理 " + batchPreview.selected.length + " 章：" + batchPreview.selected.map((c) => "第 " + c.chapter_no + " 章《" + (c.title || "未命名") + "》").join("、")}
+                {"\n" + (batchPreview.skippedLocked.length
+                  ? "已锁定跳过（仅作参考）：" + batchPreview.skippedLocked.map((c) => "第 " + c.chapter_no + " 章").join("、")
+                  : "本批范围内没有锁定章。")}
+                {batchContentCount > 0
+                  ? "\n其中 " + batchContentCount + " 章已有正文；"
+                    + (batchStage === "outline"
+                      ? "停在章纲阶段不会清空。"
+                      : batchStage === "storyboard"
+                        ? "走到分镜阶段会清理留档，不生成新正文。"
+                        : "将重写，旧稿自动留档。")
+                  : ""}
+              </div>
+            )}
             {batchErr && <div className="notice error" style={{ whiteSpace: "pre-line" }}>{batchErr}</div>}
             {batchBusy && (
               <div className="notice info">
-                <span className="spinner" /> 正在生成中…可关闭此窗口，任务会在后台继续。
+                <span className="spinner" /> 正在启动批量成章…
               </div>
             )}
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-              <button className="btn" onClick={() => setBatchOpen(false)}>{batchBusy ? "关闭（后台继续）" : "取消"}</button>
-              <button className="btn primary" onClick={() => void runBatch()} disabled={batchBusy || batchRunning || batchPreflightBusy}>
-                {batchBusy ? "批量生成中…" : batchPreflightBusy ? "写前检查中…" : `开始生成 ${batchForm.count || 0} 章`}
+              <button className="btn" onClick={() => setBatchOpen(false)}>取消</button>
+              <button
+                className="btn primary"
+                onClick={() => void startBatch()}
+                disabled={batchBusy || batchRunning || batchPreviewBusy || !batchPreview || batchPreview.selected.length === 0}
+              >
+                {batchBusy ? "正在启动…" : batchPreviewBusy ? "预检中…" : "开始执行 " + (batchPreview?.selected.length ?? batchForm.count ?? 0) + " 章（到" + batchStageLabel + "）"}
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 批量写前检查结果 */}
-      {batchPreflight && (
-        <div className="modal-mask">
-          <div className="sticker-modal pp-edit-modal" style={{ width: 780, maxWidth: "96vw" }}>
-            <div className="sticker-modal-head">🧭 批量写前检查 · {batchPreflight.chapters.length} 章</div>
-            <div className="pp-edit-body">
-              {batchPreflight.blocking_count > 0 ? (
-                <div className="notice error" style={{ marginBottom: 10 }}>
-                  有 {batchPreflight.blocking_count} 章缺少可用正文依据，不能开始。请先补对应章节的概要/分镜/细纲后重试。
-                </div>
-              ) : (
-                <div className="notice warn" style={{ marginBottom: 10 }}>
-                  共 {batchPreflight.warning_count} 条提醒。可以返回修改，也可以确认继续（仍会按章节顺序生成）。
-                </div>
-              )}
-              {batchPreflight.chapters.map((c) => (
-                <div key={c.chapter_id} className="card" style={{ padding: "8px 10px", marginBottom: 8, background: "transparent" }}>
-                  <div style={{ fontWeight: 600 }}>
-                    第 {c.chapter_no} 章《{c.title}》 · {c.source}
-                    {c.blocked && <span style={{ color: "var(--danger, #c33)", marginLeft: 8 }}>阻断</span>}
-                    {!c.blocked && c.warnings.length > 0 && <span style={{ color: "var(--warning, #a66a00)", marginLeft: 8 }}>{c.warnings.length} 条提醒</span>}
-                  </div>
-                  {c.blocking.map((x, i) => (
-                    <div key={`b-${i}`} style={{ color: "var(--danger, #c33)", fontSize: 13, marginTop: 4 }}>阻断 · {x.field}：{x.message}</div>
-                  ))}
-                  {c.warnings.slice(0, 6).map((x, i) => (
-                    <div key={`w-${i}`} style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 3 }}>提醒 · {x.field}：{x.message}</div>
-                  ))}
-                  {c.warnings.length > 6 && <div style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 2 }}>另有 {c.warnings.length - 6} 条提醒，建议先返回修改或在单章写前检查中查看。</div>}
-                </div>
-              ))}
-            </div>
-            <div className="pp-edit-foot" style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <button className="btn sm" onClick={() => setBatchPreflight(null)}>返回修改</button>
-              {batchPreflight.blocking_count === 0 && (
-                <button className="btn sm primary" onClick={() => { setBatchPreflight(null); void startBatch(); }}>仍然继续</button>
-              )}
             </div>
           </div>
         </div>
