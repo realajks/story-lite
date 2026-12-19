@@ -4,7 +4,6 @@ import { generateChapterDraftFromPlanStreamed } from "@/lib/review/writerPlan";
 import { getChapter } from "@/lib/services/outline";
 import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/services/settings";
 import { withJob } from "@/lib/services/jobs";
-import { runChapterValidation } from "@/lib/services/chapterCheck";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -23,15 +22,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
       { kind: "writer", storyId: ch.story_id, chapterId: ch.id, label: `成章 · 第 ${ch.chapter_no} 章《${ch.title || "未命名"}》`, workflow: "writer", model: client.model },
       (_update, signal) => generateChapterDraftFromPlanStreamed(client, id, { instruction: body.instruction, style: body.style, signal })
     );
-    const validation = (() => {
-      try {
-        return runChapterValidation(id, { source: "write", round: 0 });
-      } catch (e) {
-        console.error("[writer:validation]", (e as Error).message);
-        return null;
-      }
-    })();
-    return NextResponse.json({ ...result, validation });
+    return NextResponse.json(result);
   } catch (e) {
     const msg = (e as Error).message;
     const code = msg.includes("正在进行中") ? 409 : 500;

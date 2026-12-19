@@ -1,9 +1,9 @@
 import { getChapter, getVolumes, updateChapter } from "./outline.js";
 import { getChapterContent } from "./content.js";
 import { listCharacters, setChapterEvents, createCharacter, updateCharacter, type ChapterEventResult, type CharRelation } from "./characters.js";
-import { getSettings } from "./settings.js";
 import { listStorylines, replaceChapterStorylinesProgress } from "./storylines.js";
 import { listForeshadows, replaceChapterPendingForeshadows, type PendingForeshadow } from "./foreshadow.js";
+import { getFeatureMaxTokens, getFeatureTemperature } from "./settings.js";
 import { stripHtml } from "../review/stats.js";
 import type { AIClient, ChatMessage } from "../ai/client.js";
 import { digestPrompt } from "../prompts/reviewer.js";
@@ -42,7 +42,7 @@ export interface DigestAIResult {
 export interface DigestResult {
   chapter_summary: string;
   characters_updated: number;
-  /** 定稿归纳自动新建的人物卡数量 + 名字（默认开） */
+  /** 定稿归纳自动补齐的人物卡数量 + 名字（随定稿归纳固定执行） */
   characters_created: number;
   created_names: string[];
   /** 疑似与已有角色同一人的名单外称谓（仅提示，不自动合并） */
@@ -62,7 +62,11 @@ function digestText(html: string): string {
   return `${text.slice(0, 3000)}\n\n……（中段省略）……\n\n${text.slice(-7000)}`;
 }
 
-export async function runChapterDigest(client: AIClient, chapterId: string): Promise<DigestResult> {
+export async function runChapterDigest(
+  client: AIClient,
+  chapterId: string,
+  opts?: { signal?: AbortSignal }
+): Promise<DigestResult> {
   const ch = getChapter(chapterId);
   if (!ch) throw new Error("章节不存在");
   const storyId = ch.story_id;
@@ -118,7 +122,12 @@ ${body}
     { role: "system", content: "你是小说剧情记录员（蒸馏助手）。只做摘录，不创作、不评价。对已有角色只写本章经历、不改其设定；名单外新人物按正文有依据的内容建档，禁止编造；疑似与已有角色同一人的称谓只进 suspects，不新建卡。" },
     { role: "user", content: fromSkill ?? userContent }
   ];
-  const r = await client.chatJSON<DigestAIResult>(messages, { temperature: 0.2 });
+  // 定稿归纳与规划共用「规划 / 定稿归纳」工作流的模型与参数（客户端由路由按 planner 解析）
+  const r = await client.chatJSON<DigestAIResult>(messages, {
+    temperature: getFeatureTemperature("planner"),
+    maxTokens: getFeatureMaxTokens("planner"),
+    signal: opts?.signal
+  });
 
   const chapterSummary = (r.chapter_summary ?? "").trim();
   // 1) 章摘要（单值覆盖）
@@ -141,8 +150,8 @@ ${body}
     : { updated: [], unknown: [] };
   const unknown = [...new Set([...(castRes.unknown ?? []), ...(Array.isArray(r.unknown_names) ? r.unknown_names.filter((x) => typeof x === "string" && x.trim()).map((x) => x.slice(0, 40)) : [])])].slice(0, 8);
 
-  // 2b) 新人物自动建卡（默认开，可在 AI 设置关闭 digestCreateCharacters）：只写正文有依据的内容；
-  //     已有名单里的名字绝不新建；疑似同名（suspects）只提示、不合并。
+  // 2b) 新人物自动建卡（已与定稿归纳合并：每次归纳都补齐，原 digestCreateCharacters 开关取消）：
+  //     只写正文有依据的内容；已有名单里的名字绝不新建；疑似同名（suspects）只提示、不合并。
   const createdNames: string[] = [];
   const suspectsRaw = (Array.isArray(r.suspects) ? r.suspects : [])
     .map((x) => ({ name: (x?.name ?? "").trim(), maybe_same_as: (x?.maybe_same_as ?? "").trim() }))
@@ -156,47 +165,45 @@ ${body}
       .map((x) => String(x ?? "").trim())
       .filter(Boolean)
   );
-  if (getSettings().digestCreateCharacters !== false) {
-    const fresh = (Array.isArray(r.new_characters) ? r.new_characters : [])
-      .map((c) => ({
-        name: String(c?.name ?? "").trim().slice(0, 20),
-        role: String(c?.role ?? "").trim().slice(0, 20),
-        profile: String(c?.profile ?? "").trim().slice(0, 200),
-        notes: String(c?.notes ?? "").trim().slice(0, 400),
-        dna: String(c?.dna ?? "").trim().slice(0, 1200),
-        relations_list: (Array.isArray(c?.relations_list) ? c.relations_list : [])
-          .map((x) => ({ name: String(x?.name ?? "").trim(), note: String(x?.note ?? "").trim() }))
-          .filter((x) => x.name && x.note)
-          .slice(0, 8)
-      }))
-      .filter((c) => c.name && !knownNames.has(c.name) && !suspects.some((sp) => sp.name === c.name));
-    // 名字→id：已有卡 + 本批新卡
-    const allCards = listCharacters(storyId);
-    const idByName = new Map<string, string>();
-    for (const c of allCards) { const n = (c.name || "").trim(); if (n && !idByName.has(n)) idByName.set(n, c.id); }
-    const batch = fresh.filter((c, i, arr) => arr.findIndex((x) => x.name === c.name) === i).slice(0, 15);
-    for (const c of batch) {
-      const rels: CharRelation[] = [];
-      for (const rel of c.relations_list) {
-        const tid = idByName.get(rel.name);
-        if (tid && !rels.some((x) => x.id === tid)) rels.push({ id: tid, note: rel.note });
-      }
-      const char = createCharacter(storyId, { name: c.name, role: c.role, profile: c.profile, notes: c.notes, dna: c.dna, relations_list: rels });
-      createdNames.push(c.name);
-      knownNames.add(c.name);
-      idByName.set(c.name, char.id);
+  const fresh = (Array.isArray(r.new_characters) ? r.new_characters : [])
+    .map((c) => ({
+      name: String(c?.name ?? "").trim().slice(0, 20),
+      role: String(c?.role ?? "").trim().slice(0, 20),
+      profile: String(c?.profile ?? "").trim().slice(0, 200),
+      notes: String(c?.notes ?? "").trim().slice(0, 400),
+      dna: String(c?.dna ?? "").trim().slice(0, 1200),
+      relations_list: (Array.isArray(c?.relations_list) ? c.relations_list : [])
+        .map((x) => ({ name: String(x?.name ?? "").trim(), note: String(x?.note ?? "").trim() }))
+        .filter((x) => x.name && x.note)
+        .slice(0, 8)
+    }))
+    .filter((c) => c.name && !knownNames.has(c.name) && !suspects.some((sp) => sp.name === c.name));
+  // 名字→id：已有卡 + 本批新卡
+  const allCards = listCharacters(storyId);
+  const idByName = new Map<string, string>();
+  for (const c of allCards) { const n = (c.name || "").trim(); if (n && !idByName.has(n)) idByName.set(n, c.id); }
+  const batch = fresh.filter((c, i, arr) => arr.findIndex((x) => x.name === c.name) === i).slice(0, 15);
+  for (const c of batch) {
+    const rels: CharRelation[] = [];
+    for (const rel of c.relations_list) {
+      const tid = idByName.get(rel.name);
+      if (tid && !rels.some((x) => x.id === tid)) rels.push({ id: tid, note: rel.note });
     }
-    // 给本批新卡补本批内的关系（需要新卡 id 已生成）
-    for (const c of batch) {
-      const self = idByName.get(c.name);
-      if (!self) continue;
-      const rels: CharRelation[] = [];
-      for (const rel of c.relations_list) {
-        const tid = idByName.get(rel.name);
-        if (tid && tid !== self && !rels.some((x) => x.id === tid)) rels.push({ id: tid, note: rel.note });
-      }
-      if (rels.length) updateCharacter(self, { relations_list: rels });
+    const char = createCharacter(storyId, { name: c.name, role: c.role, profile: c.profile, notes: c.notes, dna: c.dna, relations_list: rels });
+    createdNames.push(c.name);
+    knownNames.add(c.name);
+    idByName.set(c.name, char.id);
+  }
+  // 给本批新卡补本批内的关系（需要新卡 id 已生成）
+  for (const c of batch) {
+    const self = idByName.get(c.name);
+    if (!self) continue;
+    const rels: CharRelation[] = [];
+    for (const rel of c.relations_list) {
+      const tid = idByName.get(rel.name);
+      if (tid && tid !== self && !rels.some((x) => x.id === tid)) rels.push({ id: tid, note: rel.note });
     }
+    if (rels.length) updateCharacter(self, { relations_list: rels });
   }
   const minorCharacters = createdNames.filter((n) => minorRaw.has(n));
   // 3) 线事件（覆盖该章全部旧事件）

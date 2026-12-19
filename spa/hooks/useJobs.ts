@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { jobsApi, type JobInfo } from "../api/client";
 
 /**
@@ -58,6 +58,26 @@ export function refreshJobs(): void {
   void pollOnce();
 }
 
+/**
+ * 监听某个后台任务从“运行中”变“已结束”，在结束时触发刷新。
+ * 用于用户切页/返回后补拉结果（例如成章正文、复核报告、待应用润色对照）。
+ */
+export function useJobEndRefresh(running: boolean, refresh: () => void | Promise<void>): void {
+  const wasRunning = useRef(false);
+  const cb = useRef(refresh);
+  cb.current = refresh;
+  useEffect(() => {
+    if (running) {
+      wasRunning.current = true;
+      return;
+    }
+    if (wasRunning.current) {
+      wasRunning.current = false;
+      void cb.current();
+    }
+  }, [running]);
+}
+
 /** 判断某任务是否在跑（供按钮禁用）：同一 story 下规划类任意 / 正文类同 kind 同对象 */
 export function jobBusy(jobs: JobInfo[], matcher: { kind?: string; storyId: string; volumeId?: string; chapterId?: string }): boolean {
   const PLAN = new Set(["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "chapter_analyze", "character_suggest", "storyboard"]);
@@ -66,11 +86,15 @@ export function jobBusy(jobs: JobInfo[], matcher: { kind?: string; storyId: stri
     if (j.storyId !== matcher.storyId) return false;
     // 批量成章期间同一故事独占：任何按钮都视为忙；批量本身也等其它任务结束
     if (j.kind === "batch_writer" || matcher.kind === "batch_writer") return true;
-    if (!matcher.kind) return PLAN.has(j.kind);
+    if (!matcher.kind) {
+      if (PLAN.has(j.kind)) return true;
+      // 未指定任务类型但指定了章节（如“本章是否忙”）：同章正文类任务也算忙
+      return Boolean(matcher.chapterId && matcher.chapterId === j.chapterId && REVIEW_CONFLICT.has(j.kind));
+    }
     if (PLAN.has(matcher.kind)) return PLAN.has(j.kind);
+    // 同章正文类任务互斥：成章/润色/定稿归纳/按复核修订/复核 任一在跑，其余都等它完成
     if (
       matcher.chapterId && matcher.chapterId === j.chapterId &&
-      (matcher.kind === "story_review" || j.kind === "story_review") &&
       REVIEW_CONFLICT.has(matcher.kind) && REVIEW_CONFLICT.has(j.kind)
     ) return true;
     if (j.kind !== matcher.kind) return false;

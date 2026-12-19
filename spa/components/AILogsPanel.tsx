@@ -3,10 +3,11 @@ import { aiLogsApi, type AILogRecord, type AILogSummary } from "../api/client";
 
 const WORKFLOW_LABEL: Record<string, string> = {
   material: "资料分析",
-  planner: "规划",
+  planner: "规划 / 定稿归纳",
+  chapterOutline: "章纲 / 细纲",
   writer: "成章",
-  polisher: "润色",
-  expander: "扩写",
+  polisher: "润色 / 文字与剧情复核",
+  storyReview: "文字与剧情复核（旧）",
   "": "—"
 };
 

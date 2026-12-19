@@ -23,25 +23,10 @@ export const config = {
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
       model: process.env.GEMINI_MODEL || "gemini-flash-latest"
     },
-    kimi: {
-      apiKey: process.env.KIMI_API_KEY || "",
-      baseUrl: "https://api.moonshot.cn/v1",
-      model: process.env.KIMI_MODEL || "kimi-k3.1-pro"
-    },
     glm: {
       apiKey: process.env.GLM_API_KEY || "",
       baseUrl: "https://open.bigmodel.cn/api/paas/v4",
       model: process.env.GLM_MODEL || "glm-5.4"
-    },
-    minimax: {
-      apiKey: process.env.MINIMAX_API_KEY || "",
-      baseUrl: "https://api.minimax.chat/v1",
-      model: process.env.MINIMAX_MODEL || "MiniMax-M4"
-    },
-    doubao: {
-      apiKey: process.env.DOUBAO_API_KEY || "",
-      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-      model: process.env.DOUBAO_MODEL || "doubao-seed-2-1-pro-260915"
     },
     // OpenCode（Go 订阅 / Console 通用端点）：OpenAI 兼容
     // Go 订阅必须走 /inference/go/...（走 /inference/... 会按 Console 余额计费）
@@ -67,10 +52,10 @@ export const config = {
 
 export type ProviderName = keyof typeof config.providers;
 
-/** 各家当前支持模型清单（设置页下拉用；豆包/OpenCode 以控制台为准可追加） */
+/** 各家当前支持模型清单（工作流「具体模型」候选；OpenCode 以控制台为准可追加） */
 export const PROVIDER_MODELS: Record<ProviderName, string[]> = {
-  // 2026-12 官方 /models 实测：deepseek-flash = DeepSeek-V4.1-Flash；旧别名仍可用
-  deepseek: ["deepseek-v4-pro", "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"],
+  // 2026-12-19 官方 /models 实测仅这两个：deepseek-flash = DeepSeek-V4.1-Flash；旧别名已下线
+  deepseek: ["deepseek-v4-pro", "deepseek-flash"],
   gemini: [
     // latest 别名（自动跟随最新版，Gemini CLI 等工具常用）
     "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest",
@@ -80,21 +65,9 @@ export const PROVIDER_MODELS: Record<ProviderName, string[]> = {
     "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3-flash-preview",
     "gemini-2.5-pro", "gemini-2.5-flash"
   ],
-  // 2026-12 官方模型列表：K3.1 Pro（旗舰）/ 高速版 / K3（上一代）
-  kimi: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"],
   // 2026-12 官方 /models 实测
   glm: ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2", "glm-5.1", "glm-5",
     "glm-4.7", "glm-4.6", "glm-4.5-air"],
-  // 2026-12 官方发布记录：M4（旗舰）/ M3.1 Flash（日常主力）/ M3 / M2.7 / M2.5
-  minimax: [
-    "MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3",
-    "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2.5"
-  ],
-  // 2026-12 火山方舟模型列表（文本）：Seed-Evolving / 2.1 系列 / 2.0 LTS
-  doubao: [
-    "doubao-seed-evolving", "doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915",
-    "doubao-seed-2-1-turbo-260628", "doubao-seed-2-0-lite-260428", "doubao-seed-2-0-mini-260428"
-  ],
   // OpenCode Go 实际可用清单（2026-12 从 /inference/go/v1/models 实测；已排除 embedding/decision）
   opencode: [
     "deepseek-v4.1-flash", "deepseek-v4-pro",
@@ -111,5 +84,5 @@ export const PROVIDER_MODELS: Record<ProviderName, string[]> = {
     "iceman-contributor-free", "beam-contributor"
   ],
   custom: [],
-  local: [] // 本地服务模型不预设，由设置页「拉取可用模型」从 Base URL 的 /models 实时获取
+  local: [] // 本地服务模型不预设；在对应工作流的「具体模型」里手填模型名
 };

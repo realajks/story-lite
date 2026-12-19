@@ -13,10 +13,10 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function POST(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   try {
-    if (!isWorkflowEnabled("planner")) {
-      return NextResponse.json({ error: "工作流「规划」未启用（AI 设置 → 工作流编辑器开启）" }, { status: 400 });
+    if (!isWorkflowEnabled("chapterOutline")) {
+      return NextResponse.json({ error: "工作流「章纲 / 细纲」未启用（AI 设置 → 工作流编辑器开启）" }, { status: 400 });
     }
-    const client = resolveClientFor("planner");
+    const client = resolveClientFor("chapterOutline");
     const ready = client.ready();
     if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
     const vol = getVolume(id);
@@ -28,7 +28,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
         storyId: vol.story_id,
         volumeId: vol.id,
         label: `推演第 ${vol.vol_no} 卷《${vol.title || "未命名"}》章纲与事件`,
-        workflow: "planner",
+        workflow: "chapterOutline",
         model: client.model
       },
       (_update, signal) => generateVolumePlans(client, id, { userIntent: body.userIntent, signal })

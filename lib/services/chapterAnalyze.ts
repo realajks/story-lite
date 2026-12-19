@@ -1,7 +1,7 @@
 import type { ChatMessage } from "../ai/client.js";
 import { getChapter, getVolume, getVolumes, type ChapterRow } from "./outline.js";
 import { getStory, type StoryInput } from "./story.js";
-import { getFeatureMaxTokens } from "./settings.js";
+import { getFeatureMaxTokens, getFeatureTemperature } from "./settings.js";
 import { planningCharactersBlock } from "./characters.js";
 import { storylineLinesForPrompt, listStorylines } from "./storylines.js";
 import { openForeshadowLines } from "./foreshadow.js";
@@ -150,7 +150,8 @@ export async function analyzeChapterSettings(
   ];
   const raw = await client.chatJSON<Record<string, unknown>>(messages, {
     signal,
-    maxTokens: getFeatureMaxTokens("planner")
+    temperature: getFeatureTemperature("chapterOutline"),
+    maxTokens: getFeatureMaxTokens("chapterOutline")
   });
 
   // 归一化 + 校验

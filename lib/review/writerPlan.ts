@@ -47,8 +47,6 @@ export async function generateChapterDraftFromPlanStreamed(
     onPhase?: (phase: WriterPhase) => void;
     onReason?: (reason: string) => void;
     signal?: AbortSignal;
-    /** 扩写模式：传入现有稿纯文本；保留事件与章末落点，只展开已有内容并输出完整新稿 */
-    expand?: { existing: string };
   } = {}
 ): Promise<WriterPlanResult> {
   const ctx = buildWritingContext(chapterId, { style: opts.style });
@@ -61,8 +59,7 @@ export async function generateChapterDraftFromPlanStreamed(
   }
 
   const target = ctx.targetWords;
-  const isExpand = Boolean(opts.expand?.existing?.trim());
-  const feature = isExpand ? "expander" : "writer";
+  const feature = "writer";
   const messages: ChatMessage[] = [
     {
       role: "user",
@@ -86,9 +83,7 @@ export async function generateChapterDraftFromPlanStreamed(
         rules: ctx.style.text,
         tagRules: ctx.style.tagRules,
         instruction: opts.instruction,
-        skill: isExpand ? "expander" : "writer",
-        existing: isExpand ? opts.expand!.existing : undefined,
-        currentWords: isExpand ? countWords(opts.expand!.existing) : undefined
+        skill: "writer"
       })
     }
   ];
@@ -106,7 +101,7 @@ export async function generateChapterDraftFromPlanStreamed(
     budget = Math.min(budget * 2, 65536);
   }
   opts.onPhase?.("mapping");
-  if (!paras.length) throw new Error(`AI 未输出有效正文段落（推理模型可能把预算耗尽在思考上），请重试或调大「${isExpand ? "扩写" : "成章"}」输出上限`);
+  if (!paras.length) throw new Error(`AI 未输出有效正文段落（推理模型可能把预算耗尽在思考上），请重试或调大「成章」输出上限`);
 
   const blocks = localBlocks(paras, points);
   const fullContent = blocks.map((b) => b.html).join("");

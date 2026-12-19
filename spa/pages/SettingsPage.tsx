@@ -2,14 +2,22 @@ import { useEffect, useState } from "react";
 import { settingsApi } from "../api/client";
 import AILogsPanel from "../components/AILogsPanel";
 import type { Settings } from "../types";
+import { canDisableThinking, canUseLowEffort } from "../../lib/ai/thinking";
 
-const WORKFLOW_ORDER = ["material", "planner", "writer", "polisher", "expander", "storyReview"] as const;
+const WORKFLOW_ORDER = ["material", "planner", "chapterOutline", "writer", "polisher"] as const;
+const DEFAULT_WORKFLOW_PROVIDER = "deepseek";
 
-const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, writer: 0.7, polisher: 0.4, expander: 0.7, storyReview: 0.2 };
+// 合并后的工作流分组说明（模型/思考/温度/输出上限/启用状态共用一张卡）
+const WORKFLOW_NOTES: Record<string, string> = {
+  planner: "定稿归纳复用本卡片的模型、思考、温度、输出上限与启用状态。",
+  polisher: "文字与剧情复核、按复核报告修订复用本卡片的模型、思考、温度、输出上限与启用状态。"
+};
+
+const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, chapterOutline: 0.7, writer: 0.7, polisher: 0.4, storyReview: 0.2 };
 
 // 输出上限默认/下限/标签（与后端 DEFAULT_MAX_TOKENS / MAX_TOKEN_MIN 一致；接口没返回时兜底）
-const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, writer: 32000, polisher: 16000, expander: 32000, storyReview: 32000, characters: 8000, summarize: 64 };
-const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, writer: 4096, polisher: 4096, expander: 4096, storyReview: 4096, characters: 4096, summarize: 64 };
+const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, chapterOutline: 32000, writer: 32000, polisher: 16000, storyReview: 32000, characters: 8000, summarize: 64 };
+const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, chapterOutline: 4096, writer: 4096, polisher: 4096, storyReview: 4096, characters: 4096, summarize: 64 };
 const BUDGET_LABEL: Record<string, string> = { characters: "角色建议", summarize: "便签标题" };
 
 /** 把接口返回的数值表转成可编辑字符串表（展示默认值） */
@@ -20,7 +28,7 @@ function budgetToStr(mt?: Record<string, number>): Record<string, string> {
 export default function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [selected, setSelected] = useState("deepseek");
-  const [form, setForm] = useState<{ apiKey: string; baseUrl: string; model: string }>({ apiKey: "", baseUrl: "", model: "" });
+  const [form, setForm] = useState<{ apiKey: string; baseUrl: string }>({ apiKey: "", baseUrl: "" });
   const [showKey, setShowKey] = useState(false);
   const [savingModel, setSavingModel] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -32,13 +40,9 @@ export default function SettingsPage() {
   const [gsDraft, setGsDraft] = useState("");
   const [gsBusy, setGsBusy] = useState(false);
   const [gsMsg, setGsMsg] = useState("");
-  // 本地 AI：从 Base URL 拉到的模型列表
-  const [fetchingModels, setFetchingModels] = useState(false);
-  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
-
   const [aiWriting, setAiWriting] = useState(false);
   const [workflowProvider, setWorkflowProvider] = useState<Record<string, string>>({});
-  /** 各工作流的具体模型（空=用该提供方默认）；同一提供方（如 OpenCode）可分别指定 */
+  /** 各工作流的具体模型（必填）；同一提供方（如 OpenCode）可分别指定 */
   const [workflowModel, setWorkflowModel] = useState<Record<string, string>>({});
   const [workflowEnabled, setWorkflowEnabled] = useState<Record<string, boolean>>({});
   const [perFeature, setPerFeature] = useState<Record<string, number>>({ ...TEMP_DEFAULT });
@@ -48,7 +52,7 @@ export default function SettingsPage() {
   // 生成前引导问答总开关（默认开 = 现状弹窗问答）
   const [planAsk, setPlanAsk] = useState(true);
   const [digestEnabled, setDigestEnabled] = useState(true);
-  const [digestCreateCharacters, setDigestCreateCharacters] = useState(true);
+  const [autoStoryReview, setAutoStoryReview] = useState(false);
   // 各工作流模型思考模式（缺省 auto = 跟随模型默认）
   const [thinking, setThinking] = useState<Record<string, "auto" | "on" | "off">>({});
 
@@ -98,53 +102,26 @@ export default function SettingsPage() {
       setMaxTokens(budgetToStr(s.maxTokens ?? { ...BUDGET_DEFAULT }));
       setPlanAsk(s.planAsk !== false);
       setDigestEnabled(s.digestEnabled !== false);
-      setDigestCreateCharacters(s.digestCreateCharacters !== false);
+      setAutoStoryReview(s.autoStoryReview === true);
       setThinking({ ...(s.thinking ?? {}) });
       setSelected(s.provider);
       const info = s.providers[s.provider];
-      setForm({ apiKey: info?.apiKey ?? "", baseUrl: info?.baseUrl ?? "", model: info?.model ?? "" });
+      setForm({ apiKey: info?.apiKey ?? "", baseUrl: info?.baseUrl ?? "" });
       setGsEnabled(s.globalSkill?.enabled === true);
       setGsContent(s.globalSkill?.content ?? "");
     }).catch(() => { /* ignore */ });
   }, []);
 
-  const pick = (name: string) => {    setSelected(name);
+  const pick = (name: string) => {
+    setSelected(name);
     if (!settings) return;
     const info = settings.providers[name];
-    setForm({ apiKey: info?.apiKey ?? "", baseUrl: info?.baseUrl ?? "", model: info?.model ?? "" });
-    setFetchedModels([]);
+    setForm({ apiKey: info?.apiKey ?? "", baseUrl: info?.baseUrl ?? "" });
     setMsgModel(null);
   };
 
   // local/custom 是「URL 型」提供方：本地服务免 Key，配好 Base URL 即可用
   const isUrlProvider = (name: string) => name === "local" || name === "custom";
-  /** 可从 Base URL 的 /models 拉取模型清单的提供方（本地服务与 OpenCode 的模型接口都是 OpenAI 兼容） */
-  const canFetchModels = (name: string) => name === "local" || name === "custom" || name === "opencode";
-
-  /** 从当前表单里的 Base URL 拉取可用模型列表（local / custom / OpenCode） */
-  const fetchLocalModels = async () => {
-    const baseUrl = form.baseUrl.trim();
-    if (!baseUrl) {
-      setMsgModel({ kind: "error", text: "请先填 Base URL，再拉取可用模型。" });
-      return;
-    }
-    setFetchingModels(true);
-    setMsgModel(null);
-    try {
-      const r = await settingsApi.listModels({ baseUrl, apiKey: form.apiKey.trim() || undefined });
-      // OpenCode 的模型接口同时返回 embedding / decision 模型：下拉里只留对话模型
-      const list = selected === "opencode"
-        ? r.models.filter((m) => !/embedding|decision|^jev-/i.test(m))
-        : r.models;
-      setFetchedModels(list);
-      setMsgModel({ kind: "success", text: `拉取到 ${list.length} 个模型：${list.join("、")}` });
-    } catch (e) {
-      setMsgModel({ kind: "error", text: (e as Error).message });
-    } finally {
-      setFetchingModels(false);
-    }
-  };
-
   /** ⚡ 破除限制开关：立即持久化（内容不变） */
   const toggleGs = (v: boolean) => {
     setGsEnabled(v);
@@ -175,12 +152,12 @@ export default function SettingsPage() {
     setMsgModel(null);
     try {
       const s = await settingsApi.save({
-        provider: selected,
-        providers: { [selected]: { apiKey: form.apiKey.trim() || undefined, baseUrl: form.baseUrl.trim(), model: form.model.trim() } }      });
+        providers: { [selected]: { apiKey: form.apiKey.trim() || undefined, baseUrl: form.baseUrl.trim() } }
+      });
       setSettings(s);
       const info = s.providers[selected];
-      setForm({ apiKey: info?.apiKey ?? "", baseUrl: info?.baseUrl ?? "", model: info?.model ?? "" });
-      setMsgModel({ kind: "success", text: "模型配置已保存。" });
+      setForm({ apiKey: info?.apiKey ?? "", baseUrl: info?.baseUrl ?? "" });
+      setMsgModel({ kind: "success", text: "接口配置已保存。" });
     } catch (e) {
       setMsgModel({ kind: "error", text: (e as Error).message });
     } finally {
@@ -192,6 +169,15 @@ export default function SettingsPage() {
     setSavingWf(true);
     setMsgWf(null);
     try {
+      const missingModels = WORKFLOW_ORDER.filter(
+        (wf) => workflowEnabled[wf] !== false && !(workflowModel[wf] ?? "").trim()
+      );
+      if (missingModels.length) {
+        const labels = missingModels.map((wf) => settings?.workflowLabels?.[wf] ?? wf);
+        setMsgWf({ kind: "error", text: `以下工作流还没填写具体模型：${labels.join("、")}。请先在卡片里填写模型（不再使用提供方默认模型）。` });
+        setSavingWf(false);
+        return;
+      }
       // 输出上限：空输入 = 用默认值；否则交给后端夹紧（下限保护）
       const mt: Record<string, number> = {};
       for (const [k, raw] of Object.entries(maxTokens)) {
@@ -199,13 +185,20 @@ export default function SettingsPage() {
         const def = settings?.maxTokenDefaults?.[k] ?? BUDGET_DEFAULT[k];
         mt[k] = Number.isFinite(num) && num > 0 ? num : (def ?? 4096);
       }
+      const wp: Record<string, string> = {};
+      for (const [k, v] of Object.entries(workflowProvider)) {
+        if (v && (settings?.providers[v] || v === DEFAULT_WORKFLOW_PROVIDER)) wp[k] = v;
+      }
+      for (const wf of WORKFLOW_ORDER) {
+        if (!wp[wf]) wp[wf] = DEFAULT_WORKFLOW_PROVIDER;
+      }
       const s = await settingsApi.save({
         aiWriting,
         planAsk,
         digestEnabled,
-        digestCreateCharacters,
+        autoStoryReview,
         thinking,
-        workflowProvider: Object.fromEntries(Object.entries(workflowProvider).filter(([, v]) => v && v !== "")),
+        workflowProvider: wp,
         workflowModel: Object.fromEntries(Object.entries(workflowModel).filter(([, v]) => v && v.trim() !== "")),
         workflowEnabled,
         perFeature,
@@ -403,16 +396,10 @@ export default function SettingsPage() {
   const configured = Object.keys(settings.providers).filter(
     (n) => settings.providers[n]?.key_set || (isUrlProvider(n) && Boolean(settings.providers[n]?.baseUrl))
   );
-  const globalLabel = settings.labels[settings.provider] ?? settings.provider;
-
-  // 前端版「能否关闭思考」判定（与后端 lib/ai/client.ts 保持一致；unknown 端点按不支持处理）
-  const canDisableThinking = (provider: string, model: string): boolean => {
-    if (provider === "opencode") return true; // 走 reasoning_effort（none/low/high），不支持的模型自动降为 low
-    if (!["deepseek", "glm", "kimi"].includes(provider)) return false;
-    const m = (model || "").toLowerCase();
-    const blocked: string[] = provider === "glm" ? ["glm-5.3"] : provider === "kimi" ? ["k2.7-code"] : [];
-    return !blocked.some((h) => m.includes(h.toLowerCase()));
-  };
+  // 工作流默认提供方固定为 DeepSeek；未显式配置时也把 DeepSeek 放进下拉，保证默认值可见可选。
+  const providerOptions = configured.includes(DEFAULT_WORKFLOW_PROVIDER)
+    ? configured
+    : [DEFAULT_WORKFLOW_PROVIDER, ...configured];
 
   const WorkflowCard = ({ wf }: { wf: string }) => {
     const label = settings.workflowLabels?.[wf] ?? wf;
@@ -423,12 +410,16 @@ export default function SettingsPage() {
     const budgetMax = settings.maxTokenMax ?? 65536;
     const budgetVal = maxTokens[wf] ?? String(budgetDef);
     // 该卡当前生效的提供方 + 模型（判断能否关思考）
-    const effProvider = workflowProvider[wf] || settings.provider;
-    const providerDefaultModel = settings.providers[effProvider]?.model ?? "";
+    const effProvider = (workflowProvider[wf] && settings.providers[workflowProvider[wf]])
+      ? workflowProvider[wf]
+      : DEFAULT_WORKFLOW_PROVIDER;
     const wfModel = workflowModel[wf] ?? "";
-    const effModel = wfModel || providerDefaultModel;
+    const effModel = wfModel;
     const modelPresets = settings.modelOptions?.[effProvider] ?? [];
     const capable = canDisableThinking(effProvider, effModel);
+    // GLM 固定思考模型不能真正关闭，但可以降级为 reasoning_effort=low
+    const lowEffortOnly = !capable && canUseLowEffort(effProvider, effModel);
+    const canSuppressThinking = capable || lowEffortOnly;
     const think = thinking[wf] ?? "auto";
     return (
       <div className="wf-card">
@@ -445,44 +436,51 @@ export default function SettingsPage() {
               setPerFeature((p) => ({ ...p, [wf]: tempDefault }));
               setMaxTokens((p) => ({ ...p, [wf]: String(budgetDef) }));
               setThinking((p) => ({ ...p, [wf]: "auto" }));
-              setWorkflowModel((p) => { const n = { ...p }; delete n[wf]; return n; });
             }}>↩ 默认</button>
         </div>
+        {WORKFLOW_NOTES[wf] && (
+          <div className="card-sub" style={{ fontSize: 12, marginBottom: 6 }}>{WORKFLOW_NOTES[wf]}</div>
+        )}
         <div className="wf-row">
           <span className="wf-label">模型</span>
-          <select className="ed-input" value={workflowProvider[wf] ?? ""} onChange={(e) => {
+          <select className="ed-input" value={effProvider} onChange={(e) => {
             const nextProvider = e.target.value;
             setWorkflowProvider((p) => ({ ...p, [wf]: nextProvider }));
             // 换提供方后清掉旧模型，避免把 A 家的模型名带到 B 家
             setWorkflowModel((p) => { const n = { ...p }; delete n[wf]; return n; });
           }}>
-            <option value="">跟随全局（{globalLabel}）</option>
-            {configured.map((n) => <option key={n} value={n}>{settings.labels[n] ?? n}</option>)}
+            {providerOptions.map((n) => <option key={n} value={n}>{settings.labels[n] ?? n}</option>)}
           </select>
         </div>
-        <div className="wf-row" title="留空 = 用该提供方的默认模型。同一提供方（如 OpenCode）可给每个工作流分别指定模型。">
+        <div className="wf-row" title="每个工作流单独指定具体模型；不再使用提供方默认模型，本项必填。">
           <span className="wf-label">具体模型</span>
           <input
             className="ed-input"
             list={`wf-models-${wf}`}
             value={wfModel}
-            placeholder={`默认：${providerDefaultModel || "（提供方设定）"}`}
+            placeholder="必填，如 deepseek-flash"
             onChange={(e) => setWorkflowModel((p) => ({ ...p, [wf]: e.target.value }))}
           />
           <datalist id={`wf-models-${wf}`}>
             {modelPresets.map((m) => <option key={m} value={m} />)}
           </datalist>
         </div>
-        <div className="wf-row" title={capable ? "关闭思考：DeepSeek/GLM/Kimi 用 thinking 参数；OpenCode 用 reasoning_effort=none，不支持完全关闭的模型自动降为 low" : "当前模型固定思考、不支持关闭（如 glm-5.3-flash）；关闭思考项已禁用"}>
+        <div className="wf-row" title={capable ? "关闭思考：DeepSeek/GLM 用 thinking 参数；OpenCode 用 reasoning_effort=none，不支持完全关闭的模型自动降为 low" : lowEffortOnly ? "该模型固定思考、不支持完全关闭；选择「关闭思考」会改发 reasoning_effort=low（低思考，尽量少想），不会报错" : "当前模型固定思考、不支持关闭；关闭思考项已禁用"}>
           <span className="wf-label">模型思考</span>
           <select className="ed-input" value={think}
             onChange={(e) => setThinking((p) => ({ ...p, [wf]: e.target.value as "auto" | "on" | "off" }))}
-            disabled={think === "off" && !capable}>
-            {(settings.thinkingModes ?? ["auto", "on", "off"]).map((m) => (
-              <option key={m} value={m} disabled={m === "off" && !capable}>
-                {settings.thinkingModeLabels?.[m] ?? m}{m === "off" && !capable ? "（该模型不支持）" : ""}
-              </option>
-            ))}
+            disabled={think === "off" && !canSuppressThinking}>
+            {(settings.thinkingModes ?? ["auto", "on", "off"]).map((m) => {
+              const offDisabled = m === "off" && !canSuppressThinking;
+              const label = m === "off" && lowEffortOnly
+                ? "低思考（近似关闭）"
+                : (settings.thinkingModeLabels?.[m] ?? m);
+              return (
+                <option key={m} value={m} disabled={offDisabled}>
+                  {label}{offDisabled ? "（该模型不支持）" : ""}
+                </option>
+              );
+            })}
           </select>
         </div>
         <div className="wf-twin">
@@ -535,7 +533,7 @@ export default function SettingsPage() {
     <div className="content">
       <h2 style={{ fontSize: 18, marginBottom: 4 }}>AI 设置</h2>
       <div className="card-sub" style={{ marginBottom: 12, fontSize: 12 }}>
-        左栏配各家 API（Key 存本机）；右栏编排 6 个工作流（资料分析 / 规划 / 成章 / 润色·定稿归纳 / 扩写 / 文字与剧情复核）用什么模型、温度、输出上限与启用状态（不触发按钮就不会调用）。写作方法、写作要求、文风润色要求、故事模板和细纲方法论已移到 <a href="#/writing">写作设置</a>。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
+        左栏配各家 API（Key 存本机）；右栏编排 5 个工作流设置（资料分析 / 规划·定稿归纳 / 章纲·细纲 / 成章 / 润色·文字与剧情复核）用什么模型、思考、温度、输出上限与启用状态（不触发按钮就不会调用）。定稿归纳与规划共用设置；润色、文字与剧情复核、按复核报告修订共用设置。写作方法、写作要求、文风润色要求、故事模板和细纲方法论已移到 <a href="#/writing">写作设置</a>。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
       </div>
 
       <div className={`settings-cols${leftHidden ? " left-hide" : ""}${rightHidden ? " right-hide" : ""}`}>
@@ -586,10 +584,7 @@ export default function SettingsPage() {
                 <input
                   type="text"
                   value={form.baseUrl}
-                  onChange={(e) => {
-                    setForm({ ...form, baseUrl: e.target.value });
-                    if (canFetchModels(selected)) setFetchedModels([]);
-                  }}
+                  onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
                   placeholder={
                     selected === "local"
                       ? "http://192.168.1.228:1234/v1"
@@ -599,53 +594,8 @@ export default function SettingsPage() {
                   }
                 />
               </label>
-              {canFetchModels(selected) && (
-                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4, marginBottom: 6, flexWrap: "wrap" }}>
-                  <button type="button" className="btn sm primary" onClick={() => void fetchLocalModels()} disabled={fetchingModels || !form.baseUrl.trim()}>
-                    {fetchingModels ? "拉取中…" : "🔄 拉取可用模型"}
-                  </button>
-                  {fetchedModels.length > 0 && <span className="badge confirmed" style={{ fontSize: 11 }}>{fetchedModels.length} 个</span>}
-                  {form.baseUrl.trim() && (
-                    <span className="card-sub" style={{ fontSize: 11, margin: 0 }}>从 {form.baseUrl.trim().replace(/\/+$/, "")}/models 读取</span>
-                  )}
-                </div>
-              )}
-              <label className="field">
-                <span className="label">模型</span>
-                {(() => {
-                  const preset = settings.modelOptions?.[selected] ?? [];
-                  const listed = canFetchModels(selected) && fetchedModels.length > 0 ? fetchedModels : preset;
-                  if (listed.length === 0) {
-                    return (
-                      <input
-                        type="text"
-                        value={form.model}
-                        onChange={(e) => setForm({ ...form, model: e.target.value })}
-                        placeholder={
-                          selected === "local"
-                            ? "先点上方「拉取可用模型」，或直接填模型名"
-                            : selected === "opencode"
-                              ? "如 deepseek-v4.1-flash / kimi-k3 / glm-5.3"
-                              : "输入模型名（如 deepseek-chat）"
-                        }
-                      />
-                    );
-                  }
-                  const manual = !listed.includes(form.model);
-                  return (
-                    <>
-                      <select className="ed-input" value={manual ? "__custom__" : form.model}
-                        onChange={(e) => { if (e.target.value !== "__custom__") setForm({ ...form, model: e.target.value }); }}>
-                        {listed.map((m) => <option key={m} value={m}>{m}</option>)}
-                        <option value="__custom__">✍️ 自定义…</option>
-                      </select>
-                      {manual && <input type="text" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="输入模型名" style={{ marginTop: 6 }} />}
-                    </>
-                  );
-                })()}
-              </label>
               <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                <button className="btn primary sm" onClick={saveModel} disabled={savingModel}>{savingModel ? "保存中…" : "保存模型配置"}</button>
+                <button className="btn primary sm" onClick={saveModel} disabled={savingModel}>{savingModel ? "保存中…" : "保存接口配置"}</button>
                 <button className="btn sm" onClick={test} disabled={testing || (!form.apiKey && !settings.providers[selected]?.key_set && !form.baseUrl.trim())}>{testing ? "测试中…" : "测试连通性"}</button>
               </div>
             </div>
@@ -675,16 +625,16 @@ export default function SettingsPage() {
               <span className="switch-label">生成前引导问答 · {planAsk ? "开启（先问我的想法）" : "关闭（直接生成）"}</span>
             </label>
 
-            <label className="switch" style={{ marginBottom: 12 }} title="📋 定稿归纳：AI 成章的章写完自动跑、编辑器显示按钮（生成章剧情摘要/人物经历/故事线/正文伏笔候选，各覆盖式更新）。关闭后完全回到无此功能——写作/规划/锁定/导入都不受影响，已产生的数据保留，随时可再开">
+            <label className="switch" style={{ marginBottom: 12 }} title="📋 定稿归纳：AI 成章的章写完自动跑、编辑器显示按钮（生成章剧情摘要/人物经历/故事线/正文伏笔候选，并自动补齐正文里的新人物卡；各覆盖式更新）。关闭后完全回到无此功能——写作/规划/锁定/导入都不受影响，已产生的数据保留，随时可再开">
               <input type="checkbox" checked={digestEnabled} onChange={(e) => setDigestEnabled(e.target.checked)} />
               <span className="track" />
-              <span className="switch-label">📋 定稿归纳 · {digestEnabled ? "开启（成章后自动执行）" : "关闭（不自动执行、不显示按钮）"}</span>
+              <span className="switch-label">📋 定稿归纳 · {digestEnabled ? "开启（成章后自动执行，含补齐人物卡）" : "关闭（不自动执行、不显示按钮）"}</span>
             </label>
 
-            <label className="switch" style={{ marginBottom: 12 }} title="定稿归纳读本章正文时：新人自动建人物卡（只写正文有依据的内容，绝不改名已有角色）；关闭后只更新已有角色的经历">
-              <input type="checkbox" checked={digestCreateCharacters} onChange={(e) => setDigestCreateCharacters(e.target.checked)} />
+            <label className="switch" style={{ marginBottom: 12 }} title="成章完成后自动调用「文字与剧情复核」（只读报告，不改正文）；默认关闭。开启后若同时开着定稿归纳，会等归纳完成后复核；「文字与剧情复核」工作流关闭时不会执行。">
+              <input type="checkbox" checked={autoStoryReview} onChange={(e) => setAutoStoryReview(e.target.checked)} />
               <span className="track" />
-              <span className="switch-label">👤 定稿归纳自动新建人物卡 · {digestCreateCharacters ? "开启（正文里的新人自动建卡）" : "关闭（只更新已有角色经历）"}</span>
+              <span className="switch-label">🧭 成章后自动文字与剧情复核 · {autoStoryReview ? "开启（成章后自动复核）" : "关闭（默认，需手动复核）"}</span>
             </label>
 
             {WORKFLOW_ORDER.map((wf) => <WorkflowCard key={wf} wf={wf} />)}

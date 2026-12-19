@@ -10,14 +10,13 @@ interface SkillInfo {
   requiredModes: string[];
 }
 
-const MAIN_ORDER = ["planner", "writer", "polisher", "review", "expander"];
+const MAIN_ORDER = ["planner", "writer", "polisher", "review"];
 
 const MAIN_HINT: Record<string, string> = {
   planner: "planner.md：大纲、卷纲、章纲、引导提问的主方法",
   writer: "writer.md：主成章、批量、旧版兜底的主方法；落笔纪律、交稿方式直接改这里",
   polisher: "polisher.md：润色与定稿归纳两个模式",
   review: "review.md：文字与剧情复核（含检测标准：评分权重/扫描词表；以及复核修订模式）",
-  expander: "expander.md：按体检扩写的主方法"
 };
 
 export default function WritingSettingsPage() {
@@ -298,7 +297,7 @@ export default function WritingSettingsPage() {
       <section className="set-col" style={{ marginTop: 0 }}>
         <div className="set-col-head"><span>✍️ 写作方法库</span></div>
         <div className="card-sub" style={{ marginBottom: 8, fontSize: 12 }}>
-          这些是规划、成章、润色、文字与剧情复核、扩写的主规则。落笔纪律、硬规则等正文可直接改。带 <code>{`{{占位符}}`}</code> 的注入点和 <code>## 模式：…</code> 标题是工作流接口，保存时会校验必须保留，否则该段动态数据无法注入。「文字与剧情复核」里的「## 检测标准」控制评分权重与扫描词表。
+          这些是规划、成章、润色、文字与剧情复核的主规则。落笔纪律、硬规则等正文可直接改。带 <code>{`{{占位符}}`}</code> 的注入点和 <code>## 模式：…</code> 标题是工作流接口，保存时会校验必须保留，否则该段动态数据无法注入。「文字与剧情复核」里的「## 检测标准」控制评分权重与扫描词表。
         </div>
         {skillsMsg && <div className="notice error" style={{ marginBottom: 8 }}>{skillsMsg}</div>}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

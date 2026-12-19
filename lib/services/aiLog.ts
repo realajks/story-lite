@@ -13,7 +13,7 @@ import { dataRoot } from "./storage.js";
 
 export interface AILogRecord {
   ts: number;
-  /** 工作流（planner/writer/polisher/expander/material），未知时为空串 */
+  /** 工作流（planner/writer/polisher/storyReview/material），未知时为空串 */
   workflow: string;
   /** 关联任务 id（withJob / startJob）与故事 id，便于按故事/任务查看 */
   jobId?: string;

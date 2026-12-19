@@ -256,3 +256,110 @@ export function buildPolishDiff(originalHtml: string, polishedHtml: string): Pol
 
   return { blocks, changedBlocks, deletedChars, insertedChars };
 }
+
+
+/** 可独立接受/放弃的改动块（按段落对齐后，一段原文 ↔ 一段新文） */
+export interface SelectableDiffBlock {
+  id: string;
+  kind: "same" | "changed" | "del" | "ins";
+  /** 该块的展示 spans（仅用于 UI 渲染） */
+  spans: DiffSpan[];
+  /** 该块的纯文本（去标签、解实体、去空白） */
+  text: string;
+  /** 对应原文块（same/changed/del 有；ins 无） */
+  originalText: string;
+  /** 对应新文块（same/changed/ins 有；del 无） */
+  revisedText: string;
+}
+
+export interface SelectableDiffResult {
+  blocks: SelectableDiffBlock[];
+  changedBlocks: number;
+  deletedChars: number;
+  insertedChars: number;
+}
+
+function escapeHtmlBlock(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** 生成可逐块选择的对照：按段落对齐，每个块可独立采用/放弃。 */
+export function buildSelectableDiff(originalHtml: string, polishedHtml: string): SelectableDiffResult {
+  const a = htmlToBlocks(originalHtml);
+  const b = htmlToBlocks(polishedHtml);
+  const ops = alignBlocks(a, b);
+  const blocks: SelectableDiffBlock[] = [];
+  let changedBlocks = 0;
+  let deletedChars = 0;
+  let insertedChars = 0;
+  let id = 0;
+  for (const op of ops) {
+    if (op.op === "del") {
+      blocks.push({
+        id: "blk-" + (id++),
+        kind: "del",
+        spans: [{ type: "del", text: a[op.ai] }],
+        text: a[op.ai],
+        originalText: a[op.ai],
+        revisedText: ""
+      });
+      changedBlocks++;
+      deletedChars += a[op.ai].length;
+    } else if (op.op === "ins") {
+      blocks.push({
+        id: "blk-" + (id++),
+        kind: "ins",
+        spans: [{ type: "ins", text: b[op.bi] }],
+        text: b[op.bi],
+        originalText: "",
+        revisedText: b[op.bi]
+      });
+      changedBlocks++;
+      insertedChars += b[op.bi].length;
+    } else if (!op.changed) {
+      blocks.push({
+        id: "blk-" + (id++),
+        kind: "same",
+        spans: [{ type: "same", text: a[op.ai] }],
+        text: a[op.ai],
+        originalText: a[op.ai],
+        revisedText: a[op.ai]
+      });
+    } else {
+      const spans = diffText(a[op.ai], b[op.bi]);
+      for (const sp of spans) {
+        if (sp.type === "del") deletedChars += sp.text.length;
+        if (sp.type === "ins") insertedChars += sp.text.length;
+      }
+      blocks.push({
+        id: "blk-" + (id++),
+        kind: "changed",
+        spans,
+        text: b[op.bi],
+        originalText: a[op.ai],
+        revisedText: b[op.bi]
+      });
+      changedBlocks++;
+    }
+  }
+  return { blocks, changedBlocks, deletedChars, insertedChars };
+}
+
+/** 按 accepted 子集拼出最终 HTML：未接受的改动保留原文块。 */
+export function applySelectedDiffBlocks(
+  result: SelectableDiffResult,
+  accepted: Record<string, boolean>
+): string {
+  const parts: string[] = [];
+  for (const b of result.blocks) {
+    // accepted 缺省 = 接受（默认全部采用）；只有明确 false 才保留原文
+    const isAccepted = accepted[b.id] !== false;
+    let text = "";
+    if (b.kind === "same") text = b.text;
+    else if (b.kind === "del") text = isAccepted ? "" : b.originalText;
+    else if (b.kind === "ins") text = isAccepted ? b.revisedText : "";
+    else text = isAccepted ? b.revisedText : b.originalText;
+    if (text.trim()) parts.push("<p>" + escapeHtmlBlock(text) + "</p>");
+  }
+  return parts.join("");
+}

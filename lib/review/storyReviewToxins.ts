@@ -92,7 +92,7 @@ export function scanStoryReviewConnectors(
   // 先按命中密度挑代表句；同分按段落/句序稳定排序
   const topExamples = examples
     .sort((a, b) => b.hits - a.hits || a.example.paragraph_index - b.example.paragraph_index || a.example.sentence_index - b.example.sentence_index)
-    .slice(0, 8)
+    .slice(0, 20)
     .map(({ example }) => example);
 
   return {

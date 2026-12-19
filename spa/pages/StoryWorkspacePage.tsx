@@ -13,6 +13,7 @@ import DesignStudioPanel from "../components/DesignStudioPanel";
 import StorylinesPanel from "../components/StorylinesPanel";
 import ChapterPage from "../components/ChapterPage";
 import ExportManuscriptDialog from "../components/ExportManuscriptDialog";
+import { useJobs, useJobEndRefresh } from "../hooks/useJobs";
 
 const STATUS_LABEL: Record<string, string> = {
   collecting: "采集中",
@@ -84,6 +85,13 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
     setDetail(d);
     setTree(t);
   };
+
+  const jobs = useJobs();
+  const anyStoryJobRunning = jobs.some((j) => j.storyId === storyId);
+  // 任意本故事后台任务结束（切页返回后仍在跑）时刷新卷章树/故事信息
+  useJobEndRefresh(anyStoryJobRunning, async () => {
+    await loadAll();
+  });
 
   useEffect(() => {
     (async () => {

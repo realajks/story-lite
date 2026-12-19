@@ -684,8 +684,8 @@ export async function generateStoryboard(
 
   const firstRaw = await client.chatJSON<unknown>(messages, {
     signal,
-    temperature: getFeatureTemperature("planner"),
-    maxTokens: getFeatureMaxTokens("planner")
+    temperature: getFeatureTemperature("chapterOutline"),
+    maxTokens: getFeatureMaxTokens("chapterOutline")
   });
   const first = normalizeStoryboard(firstRaw, ch, method.config);
   if (!first) throw new Error("AI 未返回有效分镜（缺少 shots）");
@@ -703,8 +703,8 @@ export async function generateStoryboard(
     try {
       const secondRaw = await client.chatJSON<unknown>(repairMessages, {
         signal,
-        temperature: getFeatureTemperature("planner"),
-        maxTokens: getFeatureMaxTokens("planner")
+        temperature: getFeatureTemperature("chapterOutline"),
+        maxTokens: getFeatureMaxTokens("chapterOutline")
       });
       const second = normalizeStoryboard(secondRaw, ch, method.config);
       if (second && issueCount(second, ch, method.config) < issueCount(first, ch, method.config)) {

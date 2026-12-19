@@ -4,7 +4,6 @@ import { generateChapterDraftFromPlanStreamed } from "@/lib/review/writerPlan";
 import { getChapter } from "@/lib/services/outline";
 import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/services/settings";
 import { startJob, endJob, jobSignal, abortJob, type JobKind } from "@/lib/services/jobs";
-import { runChapterValidation } from "@/lib/services/chapterCheck";
 import { runWritingPreflight } from "@/lib/services/writingPreflight";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -80,16 +79,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
             onPhase: (phase) => send("phase", { phase }),
             onReason: (rd) => send("reason", { text: rd })
           });
-          // 成章完成后自动做一次体量体检（纯规则；失败不阻断已生成正文）
-          const validation = (() => {
-            try {
-              return runChapterValidation(id, { source: "write", round: 0 });
-            } catch (e) {
-              console.error("[writer:validation]", (e as Error).message);
-              return null;
-            }
-          })();
-          send("done", { ...result, validation });
+          send("done", result);
         } catch (e) {
           const aborted = (e as Error).name === "AbortError" || Boolean(jobId && jobSignal(jobId)?.aborted);
           send("error", { message: aborted ? "已中断：用户取消了本次生成" : (e as Error).message || "生成失败", aborted });

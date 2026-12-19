@@ -4,6 +4,7 @@ import { getChapter } from "@/lib/services/outline";
 import { backupContentFile, getChapterContent, saveChapterContent } from "@/lib/services/content";
 import { getStoryReview } from "@/lib/review/storyReview";
 import { findConflict } from "@/lib/services/jobs";
+import { clearAllPendingAI } from "@/lib/services/pendingAI";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -55,5 +56,6 @@ export async function POST(req: Request, { params }: Ctx) {
   }
   const saved = saveChapterContent(id, body.content);
   if (!saved) return NextResponse.json({ error: "保存修订稿失败" }, { status: 500 });
+  clearAllPendingAI(id);
   return NextResponse.json({ ok: true, backed_up: true, ...saved });
 }

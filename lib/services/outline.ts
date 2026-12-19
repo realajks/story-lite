@@ -98,26 +98,6 @@ export interface ChapterPlan {
   model?: string;
 }
 
-export interface ChapterValidationIssue {
-  code: "WORD_LOW" | "WORD_HIGH" | "META" | "QUOTE" | "PARA_SINGLE";
-  level: "fail" | "warn";
-  message: string;
-}
-
-/** 章级体量体检结果（落 chapter.json；正文/目标字数改动后由调用方按 content_at 判断过期） */
-export interface ChapterValidation {
-  checked_at: number;
-  /** 体检时正文的 content.json updated_at */
-  content_at: number;
-  word_count: number;
-  target_words: number;
-  pass: boolean;
-  issues: ChapterValidationIssue[];
-  /** 扩写轮次：成章后为 0，每扩写一次 +1 */
-  round: number;
-  source: "write" | "batch" | "manual" | "expand";
-}
-
 export interface ChapterRow {
   id: string;
   story_id: string;
@@ -163,8 +143,6 @@ export interface ChapterRow {
   digested_at?: number;
   /** 章纲（实验管线）；旧数据没有该字段，读旧逻辑时忽略 */
   plan?: ChapterPlan;
-  /** 体量体检结果（可选；无表示尚未体检或正文已清空） */
-  validation?: ChapterValidation;
 }
 
 export interface VolumeRow {
@@ -541,8 +519,8 @@ export async function generateVolumeSynopsis(
     detailLevel
   };
 
-  // 创作型任务：规划维持原温度；设计稿导入走资料分析时使用该工作流温度。
-  const temperature = workflow === "material" ? getFeatureTemperature("material") : 0.7;
+  // 卷总纲属于所属工作流（规划或资料分析），使用该工作流卡片温度。
+  const temperature = getFeatureTemperature(workflow);
   const result = await client.chatJSON<{ theme?: string; synopsis?: string; beats?: unknown }>(
     [
       { role: "system", content: volumeSynopsisSystemPrompt() },
