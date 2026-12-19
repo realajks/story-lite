@@ -1,5 +1,8 @@
 import { config, type ProviderName } from "../config.js";
 import { appendAILog, getLogJob, getLogStory, getLogWorkflow } from "../services/aiLog.js";
+import { thinkingRequestParams, type ThinkingMode } from "./thinking.js";
+export type { ThinkingMode } from "./thinking.js";
+export { canDisableThinking, canUseLowEffort, thinkingRequestParams } from "./thinking.js";
 
 export interface ProviderSetting {
   apiKey: string;
@@ -68,33 +71,13 @@ export function normalizeUsage(u: unknown): AIUsage | null {
  */
 const OPENCODE_SESSION_ID = `story-lite-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-export type ThinkingMode = "auto" | "on" | "off";
-
-/**
- * 各提供方对「关闭思考」的支持情况。三家参数形态统一为顶层 {"thinking":{"type":"disabled"}}
- * （DeepSeek v4 / 智谱 GLM / Kimi 官方 OpenAI 兼容端点均认可），差异在哪些模型允许 disabled。
- * 不支持硬传会被忽略或 400 —— 故注入前必须判定，避免开关弄坏请求。
- */
-const THINKING_DISABLE_UNSUPPORTED: Record<string, string[]> = {
-  glm: ["glm-5.3"],      // glm-5.3 / 5.3-flash 始终思考，实测拒绝改档
-  kimi: ["k2.7-code"],   // kimi-k2.7-code 固定思考
-  deepseek: [],
-  gemini: [],
-  minimax: [],
-  doubao: [],
-  opencode: [],
-  custom: [],
-  local: []
-};
-
-/** provider+model 是否支持关闭思考（unknown 端点按不支持处理：不注入、靠 UI 提示） */
-export function canDisableThinking(provider: string, model: string): boolean {
-  // OpenCode Go 走 OpenAI 兼容层：统一用 reasoning_effort 控制（none/low/high），逐个模型实测
-  if (provider === "opencode") return true;
-  if (!["deepseek", "glm", "kimi"].includes(provider)) return false;
-  const m = (model || "").toLowerCase();
-  const blocked = THINKING_DISABLE_UNSUPPORTED[provider] ?? [];
-  return !blocked.some((h) => m.includes(h.toLowerCase()));
+/** Node fetch 的 "fetch failed" 常带真正原因（如 UND_ERR_HEADERS_TIMEOUT），尽量拼出来便于排查 */
+function fetchFailureDetail(e: unknown): string {
+  const err = e as { message?: string; name?: string; cause?: { code?: string; message?: string } } | undefined;
+  const base = err?.message || "网络请求失败";
+  const cause = err?.cause;
+  const detail = cause ? [cause.code, cause.message].filter(Boolean).join("：") : "";
+  return detail && detail !== base ? `${base}（${detail}）` : base;
 }
 
 /** 统一 OpenAI 兼容 Chat Completions 客户端（各家官方均提供兼容端点） */
@@ -119,6 +102,11 @@ export class AIClient {
   /** 设置思考模式（由 resolveClientFor 按工作流配置挂载） */
   setThinking(mode: ThinkingMode): void {
     this.thinking = mode;
+  }
+
+  /** 设置工作流默认温度（由 resolveClientFor 挂载；单次调用的 opts.temperature 仍可覆盖） */
+  setTemperature(value: number): void {
+    if (Number.isFinite(value)) this.setting = { ...this.setting, temperature: value };
   }
 
   get thinkingMode(): ThinkingMode {
@@ -208,17 +196,12 @@ export class AIClient {
   /**
    * 思考控制参数。
    * - OpenCode Go：用 OpenAI 兼容的 reasoning_effort（off=none / on=high）；
-   * - DeepSeek / GLM / Kimi 官方：用 thinking:{type:"disabled"|"enabled"}。
-   * auto 不注入，跟随模型默认。
+   * - DeepSeek / GLM 官方：用 thinking:{type:"disabled"|"enabled"}；
+   *   GLM 固定思考模型（5.3 系 / 5.4）不能 disabled，off 时降级为 reasoning_effort=low。
+   * - auto 不注入，跟随模型默认。
    */
   private thinkingBody(): Record<string, unknown> | null {
-    if (this.thinking === "auto") return null;
-    if (this.thinking === "off" && !canDisableThinking(this.provider, this.setting.model)) return null;
-    if (this.provider === "opencode") {
-      return { reasoning_effort: this.thinking === "off" ? "none" : "high" };
-    }
-    // on：开启思考——多数推理模型默认即开；若端点不认该参数，下面由 400 自动降级兜底
-    return { thinking: { type: this.thinking === "off" ? "disabled" : "enabled" } };
+    return thinkingRequestParams(this.provider, this.setting.model, this.thinking);
   }
 
   /** 400 时的降级：先去掉 thinking / 把 reasoning_effort 从 none 降到 low，再考虑全去掉 */
@@ -281,8 +264,11 @@ export class AIClient {
     try {
       ({ raw } = await doFetch(body));
     } catch (e) {
-      this.logCall({ ok: false, aborted: (e as Error).name === "AbortError", durationMs: Date.now() - startedAt, usage: null, error: (e as Error).message });
-      throw e;
+      const aborted = (e as Error).name === "AbortError";
+      const detail = fetchFailureDetail(e);
+      this.logCall({ ok: false, aborted, durationMs: Date.now() - startedAt, usage: null, error: detail });
+      if (aborted) throw e;
+      throw new Error(`AI 请求网络失败 [${this.provider} ${this.setting.model}]：${detail}`);
     }
     let parsed: unknown = null;
     try {
@@ -343,8 +329,11 @@ export class AIClient {
     try {
       res = await open(base(false));
     } catch (e) {
-      this.logCall({ ok: false, aborted: (e as Error).name === "AbortError", durationMs: Date.now() - startedAt, usage: null, error: (e as Error).message });
-      throw e;
+      const aborted = (e as Error).name === "AbortError";
+      const detail = fetchFailureDetail(e);
+      this.logCall({ ok: false, aborted, durationMs: Date.now() - startedAt, usage: null, error: detail });
+      if (aborted) throw e;
+      throw new Error(`AI 请求网络失败 [${this.provider} ${this.setting.model}]：${detail}`);
     }
     if (!res.ok && think && res.status === 400) {
       // 端点不认思考参数 → 降级重试：none→low，再去掉参数
@@ -403,8 +392,11 @@ export class AIClient {
         for (const line of lines) parseLine(line.trim());
       }
     } catch (e) {
-      this.logCall({ ok: false, aborted: (e as Error).name === "AbortError", durationMs: Date.now() - startedAt, usage: null, error: (e as Error).message });
-      throw e;
+      const aborted = (e as Error).name === "AbortError";
+      const detail = fetchFailureDetail(e);
+      this.logCall({ ok: false, aborted, durationMs: Date.now() - startedAt, usage: null, error: detail });
+      if (aborted) throw e;
+      throw new Error(`AI 流式响应中断 [${this.provider} ${this.setting.model}]：${detail}`);
     }
     if (buffer.trim()) parseLine(buffer.trim());
     lastUsage = streamUsage;
@@ -427,8 +419,10 @@ export class AIClient {
     // 预算不足时可能在推理阶段就被截断 → HTTP 200 但 content 为空。
     // 首轮失败（空输出或 JSON 解析失败）自动用翻倍预算重试一次（封顶 65536）。
     const budgetFor = (opts.maxTokens ?? this.setting.maxTokens ?? 16384);
+    // 用流式请求收集完整内容：部分提供方非流式会等到整段生成完才回响应头，
+    // Node fetch 默认 300 秒 headersTimeout 会直接报 "fetch failed"；流式可随生成持续收 chunk。
     const tryOnce = async (budget: number): Promise<string> =>
-      this.chat(jsonMessages, { ...opts, temperature: opts.temperature ?? 0.3, maxTokens: budget });
+      this.chatStream(jsonMessages, () => {}, { ...opts, temperature: opts.temperature ?? 0.3, maxTokens: budget });
 
     let budget = budgetFor;
     let raw = "";

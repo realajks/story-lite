@@ -3,6 +3,7 @@ import { removeChapterEvents } from "./characters.js";
 import { removeChapterStorylineEventsMany } from "./storylines.js";
 import { purgePendingForeshadowsOfChapter } from "./foreshadow.js";
 import { getChapter, updateChapter } from "./outline.js";
+import { clearAllPendingAI } from "./pendingAI.js";
 
 /**
  * 成章重写前的统一清理（与 /api/chapters/[id]/content/clear 同语义）：
@@ -12,13 +13,13 @@ import { getChapter, updateChapter } from "./outline.js";
 export function clearChapterForRewrite(chapterId: string): { cleared: boolean; chapter: ReturnType<typeof getChapter> } {
   const chapter = getChapter(chapterId);
   if (!chapter) throw new Error("章节不存在");
+  try { clearAllPendingAI(chapterId); } catch { /* 尽力而为 */ }
   const r = clearChapterContent(chapterId);
   try { removeChapterEvents(chapter.story_id, chapterId); } catch { /* 尽力而为 */ }
   try { removeChapterStorylineEventsMany(chapter.story_id, [chapterId]); } catch { /* 尽力而为 */ }
   try { purgePendingForeshadowsOfChapter(chapter.story_id, chapterId); } catch { /* 尽力而为 */ }
   try {
-    // validation: undefined 会让 writeJSON 省略该字段（旧体检结果随正文清空失效）
-    updateChapter(chapterId, { prose_summary: "", digested_at: 0, validation: undefined });
+    updateChapter(chapterId, { prose_summary: "", digested_at: 0 });
   } catch { /* 尽力而为 */ }
   return { cleared: r.cleared, chapter: getChapter(chapterId) };
 }

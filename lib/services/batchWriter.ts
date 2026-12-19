@@ -4,7 +4,6 @@ import { getVolumes, getChapter, type ChapterRow } from "./outline.js";
 import { getChapterContent } from "./content.js";
 import { clearChapterForRewrite } from "./chapterRewrite.js";
 import { isBatchCancelRequested } from "./jobs.js";
-import { runChapterValidation } from "./chapterCheck.js";
 import { getStoryboard } from "./storyboard.js";
 
 /**
@@ -114,11 +113,6 @@ export async function batchWriteChapters(writerClient: AIClient, opts: BatchWrit
 
       // 3) 成章：统一走共享上下文组装器（新分镜优先，旧细纲/旧章纲兼容）
       const r = await generateChapterDraftFromPlanStreamed(writerClient, ch.id, { instruction, style, signal });
-      try {
-        runChapterValidation(ch.id, { source: "batch", round: 0 });
-      } catch (e) {
-        result.warnings.push(`第 ${ch.chapter_no} 章体检失败：${(e as Error).message}`);
-      }
       result.generated.push({ ...refOf(ch, volume_no), word_count: r.word_count });
       result.total_words += r.word_count;
     } catch (e) {

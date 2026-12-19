@@ -1,5 +1,5 @@
 import type {
-  AnalysisState, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, ChapterValidation, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyboard, StoryboardMethodConfig, Storyline, StorylineList, StoryReviewApplyResult, StoryReviewRevision, StoryReviewView, SynopsisBeat, Volume
+  AnalysisState, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyboard, StoryboardMethodConfig, Storyline, StorylineList, StoryReviewApplyResult, StoryReviewRevision, StoryReviewView, SynopsisBeat, Volume
 } from "../types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -135,12 +135,6 @@ export const chapterAnalyzeApi = {
     })
 };
 
-// ===== 章级体量体检 =====
-
-export const chapterCheckApi = {
-  run: (chapterId: string) =>
-    req<{ validation: ChapterValidation }>(`/chapters/${chapterId}/validate`, { method: "POST" })
-};
 
 // ===== 章级剧情与叙事复核（只读报告，手动触发）=====
 
@@ -154,11 +148,31 @@ export const storyReviewApi = {
       method: "POST",
       body: JSON.stringify(style ? { style } : {})
     }),
+  pendingRevision: (chapterId: string) =>
+    req<{ result: StoryReviewRevision | null }>(`/writer/chapters/${chapterId}/review/revise`),
+  clearPendingRevision: (chapterId: string) =>
+    req<{ ok: true }>(`/writer/chapters/${chapterId}/review/revise`, { method: "DELETE" }),
   applyRevision: (chapterId: string, input: { content: string; expected_updated_at: number; expected_reviewed_at: number }) =>
     req<StoryReviewApplyResult>(`/writer/chapters/${chapterId}/review/apply`, {
       method: "POST",
       body: JSON.stringify(input)
     })
+};
+
+// ===== 润色对照（后台完成但用户切页后恢复待应用结果）=====
+
+export interface PolishPreviewResult {
+  original: string;
+  polished: string;
+  note: string;
+  content_updated_at: number;
+}
+
+export const polishApi = {
+  pending: (chapterId: string) =>
+    req<{ result: PolishPreviewResult | null }>(`/polish/chapters/${chapterId}`),
+  clearPending: (chapterId: string) =>
+    req<{ ok: true }>(`/polish/chapters/${chapterId}`, { method: "DELETE" })
 };
 
 // ===== 章纲实验管线（卷纲 → 章纲 + 事件表）=====
@@ -288,7 +302,7 @@ export const settingsApi = {
     provider?: string;
     providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string }>;
     temperature?: number;
-    perFeature?: { material?: number; planner?: number; writer?: number; polisher?: number; expander?: number; storyReview?: number };
+    perFeature?: { material?: number; planner?: number; chapterOutline?: number; writer?: number; polisher?: number; storyReview?: number };
     maxTokens?: Record<string, number>;
     aiWriting?: boolean;
     workflowProvider?: Record<string, string>;
@@ -298,6 +312,7 @@ export const settingsApi = {
     thinking?: Record<string, "auto" | "on" | "off">;
     digestEnabled?: boolean;
     digestCreateCharacters?: boolean;
+    autoStoryReview?: boolean;
     globalSkill?: { enabled?: boolean; content?: string };
   }) => req<Settings>("/settings", { method: "PUT", body: JSON.stringify(patch) }),
   test: (provider: string) => req<{ ok: boolean; message: string }>(`/settings/test/${provider}`, { method: "POST" }),
@@ -518,6 +533,8 @@ export interface JobInfo {
   volumeId?: string;
   chapterId?: string;
   label: string;
+  /** 同一 kind 下的细分子动作（review_revise / digest 等）；旧服务端可省略 */
+  action?: string;
   workflow: string;
   model: string;
   startedAt: number;

@@ -4,8 +4,32 @@ import { suggestCharacters, type SuggestResult } from "@/lib/services/characters
 import { resolveClientFor, isWorkflowEnabled } from "@/lib/services/settings";
 import { withJob, type JobKind } from "@/lib/services/jobs";
 import { getStory } from "@/lib/services/story";
+import { clearStoryPendingAI, readStoryPendingAI, writeStoryPendingAI } from "@/lib/services/pendingAI";
 
 type Ctx = { params: Promise<{ storyId: string }> };
+
+/** 读取后台生成完但用户切页/刷新后尚未处理的角色建议 */
+export async function GET(_req: NextRequest, { params }: Ctx) {
+  const { storyId } = await params;
+  if (!getStory(storyId)) return NextResponse.json({ error: "故事不存在" }, { status: 404 });
+  try {
+    return NextResponse.json({ result: readStoryPendingAI(storyId, "character_suggest") });
+  } catch {
+    return NextResponse.json({ error: "读取待处理角色建议失败" }, { status: 500 });
+  }
+}
+
+/** 忽略/清除待处理的角色建议 */
+export async function DELETE(_req: NextRequest, { params }: Ctx) {
+  const { storyId } = await params;
+  if (!getStory(storyId)) return NextResponse.json({ error: "故事不存在" }, { status: 404 });
+  try {
+    clearStoryPendingAI(storyId, "character_suggest");
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: "清除待处理角色建议失败" }, { status: 500 });
+  }
+}
 
 /**
  * AI 建议角色（规划层）：从「剧情概述 + 卷纲」设计角色（不读正文）。
@@ -25,6 +49,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     const client = resolveClientFor("planner");
     const ready = client.ready();
     if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
+    clearStoryPendingAI(storyId, "character_suggest");
 
     const result = await withJob(
       {
@@ -48,7 +73,9 @@ export async function POST(req: NextRequest, { params }: Ctx) {
       dna: c.dna,
       source: "by_design"
     }));
-    return NextResponse.json({ mode: "by_design", characters: out, suspects: (result as SuggestResult).suspects ?? [] });
+    const payload = { mode: "by_design", characters: out, suspects: (result as SuggestResult).suspects ?? [] };
+    writeStoryPendingAI(storyId, "character_suggest", payload);
+    return NextResponse.json(payload);
   } catch (e) {
     const msg = (e as Error).message;
     const code = msg.includes("正在进行中") ? 409 : msg.includes("已中断") ? 499 : 500;

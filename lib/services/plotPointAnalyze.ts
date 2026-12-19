@@ -1,7 +1,7 @@
 import type { AIClient, ChatMessage } from "../ai/client.js";
 import { getChapter, getVolume } from "./outline.js";
 import { getStory, type StoryInput } from "./story.js";
-import { getFeatureMaxTokens } from "./settings.js";
+import { getFeatureMaxTokens, getFeatureTemperature } from "./settings.js";
 import { getChapterBrief, getPlotPoints, getPlotPoint } from "./detail.js";
 import { planningCharactersBlock } from "./characters.js";
 import { storylineLinesForPrompt, listStorylines } from "./storylines.js";
@@ -149,7 +149,8 @@ export async function analyzePlotPointSettings(
   ];
   const raw = await client.chatJSON<Record<string, unknown>>(messages, {
     signal,
-    maxTokens: getFeatureMaxTokens("planner")
+    temperature: getFeatureTemperature("chapterOutline"),
+    maxTokens: getFeatureMaxTokens("chapterOutline")
   });
 
   const warnings: string[] = [];

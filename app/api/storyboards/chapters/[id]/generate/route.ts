@@ -14,10 +14,10 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     if (!(ch.summary || "").trim()) {
       return NextResponse.json({ error: "本章剧情概要为空，请先在章设定里填写「本章剧情概要」" }, { status: 400 });
     }
-    if (!isWorkflowEnabled("planner")) {
-      return NextResponse.json({ error: "工作流「规划」未启用（AI 设置 → 工作流编辑器开启）" }, { status: 400 });
+    if (!isWorkflowEnabled("chapterOutline")) {
+      return NextResponse.json({ error: "工作流「章纲 / 细纲」未启用（AI 设置 → 工作流编辑器开启）" }, { status: 400 });
     }
-    const client = resolveClientFor("planner");
+    const client = resolveClientFor("chapterOutline");
     const ready = client.ready();
     if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
     const body = await req.json().catch(() => ({})) as { userIntent?: string; method?: string };
@@ -27,7 +27,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
         storyId: ch.story_id,
         chapterId: ch.id,
         label: `生成第 ${ch.chapter_no} 章《${ch.title || "未命名"}》分镜细纲`,
-        workflow: "planner",
+        workflow: "chapterOutline",
         model: client.model
       },
       (_update, signal) => generateStoryboard(client, id, {

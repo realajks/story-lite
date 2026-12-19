@@ -128,7 +128,7 @@ export const storyReviewToxicScanSchema = z.object({
     sentence_index: z.number().int().positive(),
     text: z.string().max(200),
     words: z.array(z.string().min(1).max(40)).max(20)
-  }).strict()).max(8)
+  }).strict()).max(20)
 }).strict();
 
 export const storyReviewReportSchema = z.object({
@@ -251,8 +251,11 @@ export function storyReviewSourceIsStale(
   report: Pick<StoryReviewReport, "content_updated_at" | "content_hash" | "planning_hash">,
   current: StoryReviewSourceStamp
 ): boolean {
-  return report.content_updated_at !== current.content_updated_at ||
-    report.content_hash !== current.content_hash ||
+  // 只按内容哈希与规划输入哈希判断是否过期：
+  // 内容完全相同的重复保存会刷新 updated_at，但报告依据的正文并未变化；
+  // 若把 updated_at 也算作变化，点「按复核报告修改润色」前的一次无改动保存
+  // 就会把刚生成的报告误判为过期（历史 bug）。正文若真有改动，content_hash 必然不同。
+  return report.content_hash !== current.content_hash ||
     report.planning_hash !== current.planning_hash;
 }
 
@@ -274,9 +277,9 @@ export function storyReviewOutputContract(): string {
    - reason：具体问题及影响，尽量 60 字内，硬上限 240 字。
    - suggestion：可执行的修订建议，尽量 60 字内，硬上限 240 字；不要给出整章重写稿。
    - confidence：0 到 1 之间的数字，例如 0.82；不要用百分比或“高/中/低”。
-3. 精炼要求：最多输出 12 条 issues（现有叙事问题 + ex_post_emotion + ai_flavor + weak_hook 合计）；其中 ex_post_emotion 最多 4 条、ai_flavor 最多 6 条、weak_hook 最多 1 条。同一问题合并，不逐句罗列，不凑数；优先报告高严重度、有证据的问题。
+3. 数量与取舍（发现阶段宁杀错、勿放过）：最多输出 20 条 issues（现有叙事问题 + ex_post_emotion + ai_flavor + weak_hook 合计）；其中 ex_post_emotion 最多 6 条、ai_flavor 最多 10 条、weak_hook 最多 1 条。有疑点就报，不确定的降低 confidence 并在 reason 中注明“疑似”，不要因为怕误报而省略；同一问题合并为一条，不逐句罗列；优先报告有证据、可定位的问题。
 4. 无问题时输出 {"issues":[]}；不要输出 pass、总分、词频、全文或其他字段。
-5. 如果信息不足，降低 confidence 或不报告，不要编造未提供的分镜、人物或情节。
+5. 如果信息不足，降低 confidence 并说明疑似，不要编造未提供的分镜、人物或情节；但对正文中确实存在的疑点，不要因为信息不足而漏报。
 6. 动作空间/物理逻辑、事实冲突、事件覆盖等不属于 ai_flavor 专项，按现有叙事类别报告；只有语言/套路/结构层面的 AI 味才用 ai_flavor。`;
 }
 
@@ -303,7 +306,7 @@ ${body}
 
 ## 输出提醒
 - 只报告可定位、可执行的问题；每条都要给出正文段落索引或短原文引用。
-- 精确控制输出：最多 12 条 issues；ex_post_emotion 最多 4 条；ai_flavor 最多 6 条；weak_hook 最多 1 条；reason/suggestion 尽量 60 字内，硬上限 240 字；不要输出分数、词频或词汇类 AI 味扫描 issue（系统本地扫描）。
+- 精确控制输出：最多 20 条 issues；ex_post_emotion 最多 6 条；ai_flavor 最多 10 条；weak_hook 最多 1 条；reason/suggestion 尽量 60 字内，硬上限 240 字；不要输出分数、词频或纯词频类 AI 味扫描 issue（系统本地扫描另行列出）。
 - 逐句检查 ex_post_emotion、ai_flavor 与 weak_hook；词汇类 AI 味/固定句式由系统扫描，不需要你在 issues 中重复，但请按作者默认润色要求检查需要上下文判断的 AI 味套路。
 - 本章正文共 ${paragraphs.length} 段；paragraph_index 不得超过 ${paragraphs.length}。
 ${shotIds.length ? `- 本章有效 shot_id：${shotIds.join("、")}；不要输出列表外的 id。` : "- 本章没有分镜 shot_id，不要输出 shot_id。"}

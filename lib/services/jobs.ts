@@ -23,7 +23,7 @@ export type JobKind =
   | "chapter_analyze" // 章设定分析（剧情概要 → 属性/情绪/结构字段，只读建议）
   | "character_suggest" // AI 建议角色（剧情概述+卷纲 → 角色候选卡，不落库）
   | "storyboard"      // 章节分镜细纲（微观剧情分镜）
-  | "story_review"    // 成稿剧情与叙事复核（只读报告）
+  | "story_review"    // 成稿文字与剧情复核（只读报告）
   | "writer"         // 成章（流式）
   | "polish"         // 润色
   | "notes"          // 便签总结
@@ -37,7 +37,9 @@ export interface JobInfo {
   chapterId?: string;
   /** 人类可读：正在做什么（如 生成第 1 卷《赘婿篇》章纲） */
   label: string;
-  /** 工作流键（material/planner/writer/polisher/expander/storyReview），决定用哪个模型配置 */
+  /** 同一 kind 下的细分子动作（如 review_revise / digest），供前端精确识别任务；可省略 */
+  action?: string;
+  /** 工作流键（material/planner/writer/polisher/storyReview），决定用哪个模型配置 */
   workflow: string;
   /** 实际模型名（如 deepseek-v4-flash） */
   model: string;
@@ -49,6 +51,10 @@ export interface JobInfo {
 }
 
 const PLAN_KINDS: JobKind[] = ["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "design_import", "chapter_analyze", "character_suggest", "storyboard"];
+/**
+ * 同章正文互斥任务：成章 / 润色 / 定稿归纳（复用 polish）/ 按复核修订（复用 polish）/
+ * 文字与剧情复核。它们任一在跑时，同章其它正文类任务都等待完成，避免读到半成品。
+ */
 const REVIEW_CONFLICT_KINDS = new Set<JobKind>(["writer", "polish", "story_review"]);
 
 const jobs = new Map<string, JobInfo>();
@@ -78,7 +84,6 @@ export function findConflict(input: {
     }
     if (
       input.chapterId && input.chapterId === j.chapterId &&
-      (input.kind === "story_review" || j.kind === "story_review") &&
       REVIEW_CONFLICT_KINDS.has(input.kind) && REVIEW_CONFLICT_KINDS.has(j.kind)
     ) return j;
     if (PLAN_KINDS.includes(input.kind) && PLAN_KINDS.includes(j.kind)) {
@@ -157,6 +162,8 @@ export function isBusy(matcher: { kind?: JobKind; storyId: string; volumeId?: st
     if (j.kind === "batch_writer" || matcher.kind === "batch_writer") return true;
     if (!matcher.kind) {
       if (PLAN_KINDS.includes(j.kind)) return true;
+      // 未指定任务类型但指定了章节（如“本章是否忙”）：同章正文类任务也算忙
+      if (matcher.chapterId && matcher.chapterId === j.chapterId && REVIEW_CONFLICT_KINDS.has(j.kind)) return true;
       continue;
     }
     if (PLAN_KINDS.includes(matcher.kind)) {
@@ -165,7 +172,6 @@ export function isBusy(matcher: { kind?: JobKind; storyId: string; volumeId?: st
     }
     if (
       matcher.chapterId && matcher.chapterId === j.chapterId &&
-      (matcher.kind === "story_review" || j.kind === "story_review") &&
       REVIEW_CONFLICT_KINDS.has(matcher.kind) && REVIEW_CONFLICT_KINDS.has(j.kind)
     ) return true;
     if (j.kind === matcher.kind) {

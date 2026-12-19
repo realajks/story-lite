@@ -21,9 +21,9 @@ export interface WriterPlanInput {
   /** 新分镜细纲（若存在，优先于旧 ChapterBrief 作为场景/情绪/事件组织依据） */
   storyboard?: Storyboard | null;
   targetWords: number;
-  /** 主成章用 writer，定向扩写用 expander */
-  skill?: "writer" | "expander";
-  /** 扩写时的现有正文；非扩写为空 */
+  /** 主成章用 writer（扩写已退役） */
+  skill?: "writer";
+  /** 兼容旧调用：现有正文（当前成章不使用，扩写已退役） */
   existing?: string;
   currentWords?: number;
   plan: ChapterPlan;

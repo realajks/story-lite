@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { storyboardApi, storylineApi, foreshadowsApi } from "../api/client";
 import type { Chapter, Foreshadow, Story, Storyboard, StoryboardEndBeatType, StoryboardMethodConfig, StoryboardShot, Storyline } from "../types";
-import { useJobs, jobBusy } from "../hooks/useJobs";
+import { useJobs, jobBusy, useJobEndRefresh } from "../hooks/useJobs";
 
 const DEFAULT_METHOD_CONFIG: StoryboardMethodConfig = {
   shots_min: 4,
@@ -194,6 +194,7 @@ export default function StoryboardPanel({
   const [allForeshadows, setAllForeshadows] = useState<Foreshadow[]>([]);
   const jobs = useJobs();
   const busyJob = jobBusy(jobs, { storyId: story.id, chapterId, kind: "storyboard" });
+  const storyboardJobRunning = jobs.some((j) => j.kind === "storyboard" && j.storyId === story.id && j.chapterId === chapterId);
   const busy = generating || saving || busyJob;
   const openForeshadows = allForeshadows.filter((f) => !f.closed && !f.shelved);
   const storylineName = (id: string) => storylines.find((s) => s.id === id)?.name || id;
@@ -218,6 +219,8 @@ export default function StoryboardPanel({
       setLoading(false);
     }
   };
+
+  useJobEndRefresh(storyboardJobRunning && !generating, load);
 
   useEffect(() => {
     setSb(null);

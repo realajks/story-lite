@@ -141,7 +141,10 @@ function locationErrors(
   const shotIdList = [...shotIds];
   const sceneCount = ctx.storyboard?.shots.length ?? ctx.brief?.scenes?.length ?? ctx.brief?.acts?.length ?? 0;
   const normalize = (text: string) => text.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+  // 容错匹配：忽略空白与标点/符号，避免引文因全半角标点或引号差异被整份判无效。
+  const loose = (text: string) => normalize(text).replace(/[\s\p{P}\p{S}]/gu, "");
   const normalizedParagraphs = paragraphs.map(normalize);
+  const looseParagraphs = paragraphs.map(loose);
 
   issues.forEach((issue, index) => {
     const label = `issues[${index}]（第 ${index + 1} 条）`;
@@ -160,8 +163,11 @@ function locationErrors(
     if (!issue.paragraph_index && issue.quote) {
       const quote = normalize(issue.quote);
       if (!normalizedParagraphs.some((paragraph) => paragraph.includes(quote))) {
-        const shown = issue.quote.length > 40 ? `${issue.quote.slice(0, 40)}…` : issue.quote;
-        errors.push(`${label}：quote=${JSON.stringify(shown)} 未在任何正文段落中逐字找到；需逐字引用或改用 paragraph_index`);
+        const looseQuote = loose(issue.quote);
+        if (!looseQuote || !looseParagraphs.some((paragraph) => paragraph.includes(looseQuote))) {
+          const shown = issue.quote.length > 40 ? `${issue.quote.slice(0, 40)}…` : issue.quote;
+          errors.push(`${label}：quote=${JSON.stringify(shown)} 未在任何正文段落中找到（忽略空白/标点后仍未找到）；需逐字引用或改用 paragraph_index`);
+        }
       }
     }
   });
@@ -248,8 +254,9 @@ export async function runStoryReview(
       { role: "system", content: storyReviewSystemPrompt(reviewRequirements, polishRules) },
       { role: "user", content: storyReviewUserPrompt(ctx, paragraphs) }
     ], {
-      temperature: getFeatureTemperature("storyReview"),
-      maxTokens: getFeatureMaxTokens("storyReview"),
+      // 复核与润色共用「润色 / 文字与剧情复核」工作流的模型与参数
+      temperature: getFeatureTemperature("polisher"),
+      maxTokens: getFeatureMaxTokens("polisher"),
       signal
     }, (text) => { rawOutput = text; });
 

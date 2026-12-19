@@ -3,6 +3,7 @@ import { getChapter } from "@/lib/services/outline";
 import { getStoryReview, markStoryReviewIncomplete, runStoryReview } from "@/lib/review/storyReview";
 import { isWorkflowEnabled, resolveClientFor } from "@/lib/services/settings";
 import { findConflict, withJob } from "@/lib/services/jobs";
+import { clearPendingAI } from "@/lib/services/pendingAI";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -26,12 +27,14 @@ export async function POST(_req: Request, { params }: Ctx) {
   if (conflict) {
     return NextResponse.json({ error: `「${conflict.label}」正在进行中，请等待任务完成后再复核。` }, { status: 409 });
   }
+  // 新复核开始后，上一份复核报告对应的待应用修订作废
+  clearPendingAI(id, "review_revision");
 
   try {
-    if (!isWorkflowEnabled("storyReview")) {
-      return NextResponse.json(await markStoryReviewIncomplete(id, "文字与剧情复核工作流未启用，复核未完成。", { failure_stage: "disabled" }));
+    if (!isWorkflowEnabled("polisher")) {
+      return NextResponse.json(await markStoryReviewIncomplete(id, "「润色 / 文字与剧情复核」工作流未启用，复核未完成。", { failure_stage: "disabled" }));
     }
-    const client = resolveClientFor("storyReview");
+    const client = resolveClientFor("polisher");
     if (!client.ready().ok) {
       return NextResponse.json(await markStoryReviewIncomplete(id, "文字与剧情复核模型暂不可用，复核未完成。", { failure_stage: "model_unavailable" }));
     }
@@ -41,7 +44,7 @@ export async function POST(_req: Request, { params }: Ctx) {
         storyId: chapter.story_id,
         chapterId: chapter.id,
         label: `文字与剧情复核 · 第 ${chapter.chapter_no} 章《${chapter.title || "未命名"}》`,
-        workflow: "storyReview",
+        workflow: "polisher",
         model: client.model
       },
       (_update, signal) => runStoryReview(client, id, signal)

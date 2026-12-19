@@ -85,23 +85,6 @@ export interface Volume {
   synopsis_beats?: SynopsisBeat[]; // 卷总纲关键节点（AI 生成/作者确认；章纲逐条覆盖）
 }
 
-export interface ChapterValidationIssue {
-  code: "WORD_LOW" | "WORD_HIGH" | "META" | "QUOTE" | "PARA_SINGLE";
-  level: "fail" | "warn";
-  message: string;
-}
-
-export interface ChapterValidation {
-  checked_at: number;
-  content_at: number;
-  word_count: number;
-  target_words: number;
-  pass: boolean;
-  issues: ChapterValidationIssue[];
-  round: number;
-  source: "write" | "batch" | "manual" | "expand";
-}
-
 export type StoryReviewCategory =
   | "event_coverage"
   | "causality"
@@ -263,8 +246,6 @@ export interface Chapter {
   conflict_form?: string;
   /** 章纲（卷纲 + 章概要 → 章纲 + 事件表） */
   plan?: ChapterPlan;
-  /** 体量体检结果（可选） */
-  validation?: ChapterValidation;
 }
 
 export interface ChapterPlanEvent {
@@ -555,14 +536,14 @@ export interface Settings {
   provider: string;
   providers: Record<string, ProviderInfo>;
   temperature: number;
-  perFeature?: { material: number; planner: number; writer: number; polisher: number; expander: number; storyReview: number };
+  perFeature?: { material: number; planner: number; chapterOutline: number; writer: number; polisher: number; storyReview: number };
   maxTokens?: Record<string, number>;
   maxTokenDefaults?: Record<string, number>;
   maxTokenMin?: Record<string, number>;
   maxTokenMax?: number;
   aiWriting?: boolean;
   workflowProvider?: Record<string, string>;
-  /** 各工作流的具体模型（空=提供方默认） */
+  /** 各工作流的具体模型（每个工作流必填；不再回落提供方默认模型） */
   workflowModel?: Record<string, string>;
   workflowEnabled?: Record<string, boolean>;
   workflowLabels?: Record<string, string>;
@@ -572,7 +553,8 @@ export interface Settings {
   globalSkill?: { enabled?: boolean; content?: string };
   // "破除限制"：开启时内容最优先注入每次 AI 调用
   digestEnabled?: boolean;                 // 定稿归纳总开关（缺省开）
-  digestCreateCharacters?: boolean;        // 定稿归纳自动新建人物卡（缺省开）
+  digestCreateCharacters?: boolean;        // 已废弃：定稿归纳固定自动补齐人物卡（仅兼容旧配置）
+  autoStoryReview?: boolean;               // 成章后自动文字与剧情复核（缺省关）
   planAsk?: boolean;                       // 生成前引导问答总开关（缺省开）
   thinking?: Record<string, "auto" | "on" | "off">; // 各工作流思考模式
   thinkingModeLabels?: Record<string, string>;

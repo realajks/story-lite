@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useJobs, useJobEndRefresh } from "../hooks/useJobs";
 
 interface Rel { id?: string; name?: string; note: string; }
 interface CharEvent {
@@ -252,6 +253,10 @@ export default function CharactersPanel({ storyId, story }: Props) {
   // 拖拽排序
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
+  const jobs = useJobs();
+  const suggestJobRunning = jobs.some((j) => j.kind === "character_suggest" && j.storyId === storyId);
+  const charsRef = useRef<Char[]>([]);
+  charsRef.current = chars;
 
   const load = useCallback(async () => {
     try {
@@ -266,6 +271,44 @@ export default function CharactersPanel({ storyId, story }: Props) {
   }, [storyId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /** 恢复后台生成完但尚未处理的角色建议；已在角色卡里的人会自动剔除 */
+  const loadPendingSuggestions = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/characters/story/${storyId}/suggest`);
+      const data = await res.json() as {
+        result?: {
+          characters?: Char[];
+          suspects?: { name?: string; maybe_same_as?: string }[];
+        } | null;
+      };
+      const pending = data.result;
+      if (!pending || !Array.isArray(pending.characters)) return;
+      const existing = new Set(charsRef.current.map((c) => (c.name || "").trim()).filter(Boolean));
+      const list = pending.characters
+        .map((c) => ({ ...c, relations_list: c.relations_list ?? [] }))
+        .filter((c) => c.name && !existing.has(c.name.trim()));
+      if (!list.length) {
+        void fetch(`/api/characters/story/${storyId}/suggest`, { method: "DELETE" }).catch(() => {});
+        return;
+      }
+      setSuggestions(list);
+      setSuggestNote(`按剧情概述与卷纲推演出 ${list.length} 个角色（点击卡片加入）`);
+      const suspects = pending.suspects ?? [];
+      if (suspects.length) {
+        setError(`⚠️ 疑似与已有角色同一人：${suspects.map((x) => `${x.name}≈${x.maybe_same_as}`).join("、")}（不会自动合并，若要合并请改卡名）`);
+      }
+    } catch {
+      /* 忽略：不阻断角色管理 */
+    }
+  }, [storyId]);
+
+  useEffect(() => {
+    if (loading) return;
+    void loadPendingSuggestions();
+  }, [loading, loadPendingSuggestions]);
+
+  useJobEndRefresh(suggestJobRunning && !suggesting, loadPendingSuggestions);
 
   const nameOf = useMemo(() => {
     const m = new Map<string, string>();
@@ -294,7 +337,22 @@ export default function CharactersPanel({ storyId, story }: Props) {
     setError("");
     setEditState({ mode: "edit", id: c.id });
   };
-  const cancel = () => { setEditState(null); setSuggestions([]); setEvEdit(null); setSuggestNote(""); setRelList([]); setNewRelTarget(""); setNewRelNote(""); };
+  const cancel = () => {
+    setEditState(null);
+    setSuggestions([]);
+    setEvEdit(null);
+    setSuggestNote("");
+    setRelList([]);
+    setNewRelTarget("");
+    setNewRelNote("");
+    void fetch(`/api/characters/story/${storyId}/suggest`, { method: "DELETE" }).catch(() => {});
+  };
+
+  const dismissSuggestions = () => {
+    setSuggestions([]);
+    setSuggestNote("");
+    void fetch(`/api/characters/story/${storyId}/suggest`, { method: "DELETE" }).catch(() => {});
+  };
 
   const saveOrder = async (next: Char[]) => {
     try {
@@ -410,6 +468,7 @@ export default function CharactersPanel({ storyId, story }: Props) {
     setSuggesting(true);
     setError("");
     setSuggestNote("");
+    setSuggestions([]);
     try {
       const res = await fetch(`/api/characters/story/${storyId}/suggest`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ count: 6 })
@@ -454,7 +513,9 @@ export default function CharactersPanel({ storyId, story }: Props) {
       })
     });
     if (res.ok) {
-      setSuggestions((s) => s.filter((x) => x.id !== c.id));
+      const next = suggestions.filter((x) => x.id !== c.id);
+      setSuggestions(next);
+      if (!next.length) void fetch(`/api/characters/story/${storyId}/suggest`, { method: "DELETE" }).catch(() => {});
       await load();
     }
   };
@@ -492,11 +553,14 @@ export default function CharactersPanel({ storyId, story }: Props) {
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
         <span className="ed-stat">{chars.length} 个角色</span>
         <div style={{ flex: 1 }} />
-        <button className="btn sm" disabled={suggesting} onClick={() => void suggest()}>
-          {suggesting ? "生成中…" : "🤖 AI 建议角色"}
+        <button className="btn sm" disabled={suggesting || suggestJobRunning} onClick={() => void suggest()}>
+          {suggesting || suggestJobRunning ? "生成中…" : "🤖 AI 建议角色"}
         </button>
         <button className="btn sm primary" onClick={startNew}>＋ 新增角色</button>
       </div>
+      {suggestJobRunning && !suggesting && (
+        <div className="notice info" style={{ marginBottom: 10 }}>AI 建议角色正在后台生成，完成后会自动显示。</div>
+      )}
       {error && <div className="notice error" style={{ marginBottom: 10 }}>{error}</div>}
       {chars.length > 0 && !chars.some((c) => Boolean(c.dna)) && (
         <div className="card-sub" style={{ marginBottom: 10 }}>
@@ -616,7 +680,11 @@ export default function CharactersPanel({ storyId, story }: Props) {
       {/* AI 建议预览 */}
       {(suggestions.length > 0 || suggestNote) && (
         <div className="card" style={{ marginBottom: 14 }}>
-          <div className="card-title">✨ AI 建议{!suggestNote.includes("解析出") ? "" : ""}</div>
+          <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span>✨ AI 建议</span>
+            <span style={{ flex: 1 }} />
+            <button className="btn sm ghost" onClick={dismissSuggestions}>关闭建议</button>
+          </div>
           {suggestNote && <div className="ed-stat" style={{ marginBottom: 8 }}>{suggestNote}</div>}
           {suggestions.length > 0 && (
           <div className="char-grid">

@@ -10,6 +10,8 @@ export interface PolishResult {
   original: string;
   polished: string;
   note: string;
+  /** 生成时正文版本；恢复/应用对照前用于判断正文是否已变化 */
+  content_updated_at: number;
 }
 
 /** AI 润色（执行型，低温；只按指令/风格改，不做越权重写） */
@@ -47,6 +49,7 @@ export async function polishChapter(
   return {
     original,
     polished: result.polished ?? "",
-    note: result.note ?? ""
+    note: result.note ?? "",
+    content_updated_at: view?.updated_at ?? 0
   };
 }

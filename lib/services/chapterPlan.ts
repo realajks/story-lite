@@ -165,8 +165,8 @@ function volumeInput(storyId: string, vol: ReturnType<typeof getVolume>) {
 async function callPlans(client: AIClient, messages: ChatMessage[], signal?: AbortSignal) {
   return client.chatJSON<{ chapters?: unknown[] }>(messages, {
     signal,
-    temperature: getFeatureTemperature("planner"),
-    maxTokens: Math.min(getFeatureMaxTokens("planner"), 32000)
+    temperature: getFeatureTemperature("chapterOutline"),
+    maxTokens: Math.min(getFeatureMaxTokens("chapterOutline"), 32000)
   });
 }
 

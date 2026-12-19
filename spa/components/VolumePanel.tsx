@@ -72,9 +72,8 @@ export default function VolumePanel({
   /** 批量生成正文弹层/表单 */
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
-  const [batchForm, setBatchForm] = useState({ startId: "", count: "3", skipExisting: true, withDetail: true, instruction: "", style: "", provider: "" });
+  const [batchForm, setBatchForm] = useState({ startId: "", count: "3", skipExisting: true, withDetail: true, instruction: "", style: "" });
   const [batchStyles, setBatchStyles] = useState<string[]>([]);
-  const [batchProviders, setBatchProviders] = useState<{ name: string; label: string }[]>([]);
   const [batchErr, setBatchErr] = useState("");
   const [batchPreflight, setBatchPreflight] = useState<BatchPreflightResult | null>(null);
   const [batchPreflightBusy, setBatchPreflightBusy] = useState(false);
@@ -201,19 +200,10 @@ export default function VolumePanel({
     setBatchForm((f) => ({ ...f, startId: chapters[0]?.id ?? "", style: story.default_style ?? "" }));
     setBatchPreflight(null);
     setBatchOpen(true);
-    // 文风与成章模型：与单章编辑器同一套数据源
+    // 文风：与单章编辑器同一套数据源
     void fetch("/api/styles/templates").then((r) => r.json())
       .then((d) => setBatchStyles(d.templates ?? []))
       .catch(() => setBatchStyles([]));
-    void fetch("/api/settings").then((r) => r.json())
-      .then((d) => {
-        setBatchProviders(
-          Object.keys(d.providers ?? {})
-            .filter((n) => d.providers[n]?.key_set || ((n === "local" || n === "custom") && Boolean(d.providers[n]?.baseUrl)))
-            .map((n) => ({ name: n, label: d.labels?.[n] ?? n }))
-        );
-      })
-      .catch(() => setBatchProviders([]));
   };
 
   /** 批量生成正文：请求会等到整批结束；期间顶部指示条显示「正在生成第 X 章正文（i/N）」 */
@@ -235,7 +225,6 @@ export default function VolumePanel({
           count: n,
           instruction: batchForm.instruction,
           style: batchForm.style || undefined,
-          provider: batchForm.provider || undefined,
           skipExisting: batchForm.skipExisting,
           withDetail: batchForm.withDetail
         })
@@ -860,13 +849,6 @@ export default function VolumePanel({
                   <option value="">故事默认（{story.default_style || "默认写作要求"}）</option>
                   {batchStyles.filter((x) => x !== "默认写作要求").map((x) => <option key={x} value={x}>{x}</option>)}
                   <option value="默认写作要求">默认写作要求</option>
-                </select>
-              </label>
-              <label className="field">
-                <span className="label">成章模型（整批统一）</span>
-                <select className="ed-input" value={batchForm.provider} onChange={(e) => setBatchForm((f) => ({ ...f, provider: e.target.value }))}>
-                  <option value="">按设置（默认）</option>
-                  {batchProviders.map((p) => <option key={p.name} value={p.name}>{p.label}</option>)}
                 </select>
               </label>
             </div>

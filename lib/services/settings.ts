@@ -3,45 +3,42 @@ import { AIClient, type ProviderSetting } from "../ai/client.js";
 import { configFile, writeJSON, readJSON } from "./storage.js";
 
 export const PROVIDER_NAMES: ProviderName[] = [
-  "deepseek", "gemini", "kimi", "glm", "minimax", "doubao", "opencode", "custom", "local"
+  "deepseek", "gemini", "glm", "opencode", "custom", "local"
 ];
 
 export const PROVIDER_LABELS: Record<ProviderName, string> = {
   deepseek: "DeepSeek",
   gemini: "Gemini (Google)",
-  kimi: "Kimi (Moonshot)",
   glm: "GLM (智谱)",
-  minimax: "MiniMax",
-  doubao: "豆包 (火山方舟)",
   opencode: "OpenCode（Go 订阅）",
   custom: "自定义 (OpenAI 兼容)",
   local: "本地 AI（自动发现模型）"
 };
 
 /** 功能环节（温度/输出上限统一按工作流名做键，避免 detect/polish 与 UI 键错位的历史 bug） */
-export type FeatureName = "material" | "planner" | "writer" | "polisher" | "expander" | "storyReview";
+export type FeatureName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview";
 
 /** 工作流（每个工作流可指定不同大模型提供方） */
-export type WorkflowName = "material" | "planner" | "writer" | "polisher" | "expander" | "storyReview";
+export type WorkflowName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview";
 
-export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "writer", "polisher", "expander", "storyReview"];
+export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "chapterOutline", "writer", "polisher", "storyReview"];
 
 export const WORKFLOW_LABELS: Record<WorkflowName, string> = {
   material: "资料分析",
-  planner: "规划",
+  planner: "规划 / 定稿归纳",
+  chapterOutline: "章纲 / 细纲",
   writer: "成章",
-  polisher: "润色 / 定稿归纳",
-  expander: "扩写",
-  storyReview: "文字与剧情复核"
+  polisher: "润色 / 文字与剧情复核",
+  storyReview: "文字与剧情复核（旧）"
 };
 
 /** 各功能环节默认温度（InkOS 经验：执行型低温保确定性，创作型高温） */
 export const DEFAULT_PER_FEATURE: Record<FeatureName, number> = {
   material: 0.3,
   planner: 0.7,
+  chapterOutline: 0.7,
   writer: 0.7,
   polisher: 0.4,
-  expander: 0.7,
   storyReview: 0.2
 };
 
@@ -55,19 +52,19 @@ export const THINKING_MODE_LABELS: Record<ThinkingMode, string> = {
 };
 // ===== 输出上限（max_tokens）设置 =====
 // 推理型模型（deepseek-v4-flash 等）先大量推理再给正文：预算太小会被截断成空输出。
-// 六个工作流 + 两个非工作流 AI 调用（角色建议 / 便签标题）都可调；默认 = 此前代码里的经验值。
+// 七个工作流 + 两个非工作流 AI 调用（角色建议 / 便签标题）都可调；默认 = 此前代码里的经验值。
 export type BudgetKey = WorkflowName | "characters" | "summarize";
 
 export const BUDGET_KEYS: BudgetKey[] = [
-  "material", "planner", "writer", "polisher", "expander", "storyReview", "characters", "summarize"
+  "material", "planner", "chapterOutline", "writer", "polisher", "storyReview", "characters", "summarize"
 ];
 
 export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
   material: 12000,  // 资料分层分析（逐块 JSON + 全局整合）
-  planner: 16384,   // 大纲/细纲/提问/卷重生成
+  planner: 16384,   // 整书/卷级大纲、卷纲、提问、卷重生成
+  chapterOutline: 32000, // 章纲/分镜细纲生成与章级 AI 分析（推理模型思考也占额度）
   writer: 32000,    // 成章（整章 + 推理；推理模型思维也占额度）
   polisher: 16000,  // 润色
-  expander: 32000,  // 定向扩写（整章 + 推理）
   storyReview: 32000, // 结构化文字与剧情复核报告（推理型模型的思考也占输出额度）
   characters: 8000, // 角色建议（AI 出 4-10 个角色）
   summarize: 64     // 便签标题（本就只要一句话）
@@ -77,9 +74,9 @@ export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
 export const MAX_TOKEN_MIN: Record<BudgetKey, number> = {
   material: 4096,
   planner: 4096,
+  chapterOutline: 4096,
   writer: 4096,
   polisher: 4096,
-  expander: 4096,
   storyReview: 4096,
   characters: 4096,
   summarize: 64
@@ -100,17 +97,19 @@ interface StoredSettings {
   maxTokens?: Partial<Record<BudgetKey, number>>;
   aiWriting?: boolean;   // AI 成文开关（默认关，延续"用户自己写正文"工作流）
   workflowProvider?: Partial<Record<WorkflowName, string>>; // 各工作流指定提供方（缺省=全局默认）
-  /** 各工作流指定具体模型（缺省=该提供方的默认模型）；用于同一提供方（如 OpenCode）按工作流用不同模型 */
+  /** 各工作流指定具体模型（必填；不再回落提供方默认模型） */
   workflowModel?: Partial<Record<WorkflowName, string>>;
   workflowEnabled?: Partial<Record<WorkflowName, boolean>>; // 各工作流参与开关（缺省 true）
   planAsk?: boolean;     // 生成前引导问答总开关（默认开 = 现状弹窗问答）
   thinking?: Partial<Record<WorkflowName, ThinkingMode>>;    // 各工作流模型思考模式（缺省 auto）
   // "破除限制"全局 Skill：开启后其内容作为第一条 system 注入每一次 AI 调用（默认关）
   globalSkill?: { enabled?: boolean; content?: string };
-  /** 定稿归纳（📋）：成章后自动执行 + 编辑器显示按钮。关闭=完全回到无此功能（数据保留，可再开）。默认开 */
+  /** 定稿归纳（📋）：成章后自动执行 + 编辑器显示按钮；含自动补齐新人物卡。关闭=完全回到无此功能（数据保留，可再开）。默认开 */
   digestEnabled?: boolean;
-  /** 定稿归纳时根据正文自动新建人物卡（默认开）；关闭=只更新已有角色的经历，不新建 */
+  /** 已废弃：定稿归纳固定自动补齐新人物卡，此字段仅保留兼容旧配置，不再影响行为 */
   digestCreateCharacters?: boolean;
+  /** 成章后自动文字与剧情复核（只读报告，不改正文）。默认关 */
+  autoStoryReview?: boolean;
 }
 
 export function getSettings(): StoredSettings {
@@ -173,6 +172,14 @@ export function saveSettings(patch: StoredSettings): StoredSettings {
       }
     }
   }
+  const nextWorkflowProvider = patch.workflowProvider ?? current.workflowProvider;
+  const nextWorkflowModel = normalizeWorkflowModel(patch.workflowModel ?? current.workflowModel);
+  // 切换全局提供方时，清理「跟随全局」工作流的旧模型覆盖，避免把 A 家的模型名带到 B 家
+  if (patch.provider && patch.provider !== current.provider && !patch.workflowModel && nextWorkflowModel) {
+    for (const w of WORKFLOW_NAMES) {
+      if (!nextWorkflowProvider?.[w]) delete nextWorkflowModel[w];
+    }
+  }
   const merged: StoredSettings = {
     provider: patch.provider ?? current.provider,
     providers: mergeProviders(current.providers ?? {}, patch.providers ?? {}),
@@ -181,9 +188,9 @@ export function saveSettings(patch: StoredSettings): StoredSettings {
     maxTokens,
     aiWriting: patch.aiWriting ?? current.aiWriting,
     // 整体替换：缺省键 = 清除该工作流的指定（回落全局默认）
-    workflowProvider: patch.workflowProvider ?? current.workflowProvider,
+    workflowProvider: nextWorkflowProvider,
     // 同提供方下的按工作流模型：整体替换；空串视为清除
-    workflowModel: normalizeWorkflowModel(patch.workflowModel ?? current.workflowModel),
+    workflowModel: nextWorkflowModel && Object.keys(nextWorkflowModel).length ? nextWorkflowModel : undefined,
     workflowEnabled: patch.workflowEnabled ?? current.workflowEnabled,
     // 生成前问答总开关（缺省开）
     planAsk: patch.planAsk ?? current.planAsk ?? true,
@@ -199,7 +206,8 @@ export function saveSettings(patch: StoredSettings): StoredSettings {
     // 字段级合并：只改开关不会清空内容，只改内容不动开关
     globalSkill: { ...(current.globalSkill ?? {}), ...(patch.globalSkill ?? {}) },
     digestEnabled: patch.digestEnabled ?? current.digestEnabled,
-    digestCreateCharacters: patch.digestCreateCharacters ?? current.digestCreateCharacters
+    digestCreateCharacters: patch.digestCreateCharacters ?? current.digestCreateCharacters,
+    autoStoryReview: patch.autoStoryReview ?? current.autoStoryReview
   };
   writeJSON(configFile, merged);
   return merged;
@@ -208,18 +216,28 @@ export function saveSettings(patch: StoredSettings): StoredSettings {
 /** 按工作流解析客户端：工作流指定了提供方则用该提供方，否则回落全局默认；并挂载该工作流的思考模式 */
 export function resolveClientFor(workflow: WorkflowName, override?: string): AIClient {
   const mode = getThinkingMode(workflow);
+  const temperature = getFeatureTemperature(workflow);
   if (override) {
     // 本次操作临时指定提供方（编辑器 A/B 对比）——思考模式仍按该工作流配置生效
     const client = resolveClient(override);
     client.setThinking(mode);
+    client.setTemperature(temperature);
+    client.setWorkflow(workflow);
     return client;
   }
   const s = getSettings();
   const rawProvider = s.workflowProvider?.[workflow];
-  const provider = rawProvider && PROVIDER_NAMES.includes(rawProvider as ProviderName) ? rawProvider : undefined;
-  const model = s.workflowModel?.[workflow];
+  // 每个工作流未显式指定提供方时默认 DeepSeek，不再“跟随全局提供方”。
+  const provider: ProviderName = rawProvider && PROVIDER_NAMES.includes(rawProvider as ProviderName)
+    ? (rawProvider as ProviderName)
+    : "deepseek";
+  const model = s.workflowModel?.[workflow]?.trim();
+  if (!model) {
+    throw new Error(`工作流「${WORKFLOW_LABELS[workflow] ?? workflow}」未配置具体模型，请先在 AI 设置中填写模型。`);
+  }
   const client = resolveClient(provider, model);
   client.setThinking(mode);
+  client.setTemperature(temperature);
   client.setWorkflow(workflow);
   return client;
 }
@@ -317,9 +335,9 @@ export function settingsForClient(): Record<string, unknown> {
     perFeature: {
       material: featMap.material ?? DEFAULT_PER_FEATURE.material,
       planner: featMap.planner ?? DEFAULT_PER_FEATURE.planner,
+      chapterOutline: featMap.chapterOutline ?? DEFAULT_PER_FEATURE.chapterOutline,
       writer: featMap.writer ?? DEFAULT_PER_FEATURE.writer,
       polisher: featMap.polisher ?? DEFAULT_PER_FEATURE.polisher,
-      expander: featMap.expander ?? DEFAULT_PER_FEATURE.expander,
       storyReview: featMap.storyReview ?? DEFAULT_PER_FEATURE.storyReview
     },
     maxTokens,
@@ -334,10 +352,11 @@ export function settingsForClient(): Record<string, unknown> {
     workflowEnabled: {
       material: s.workflowEnabled?.material !== false,
       planner: s.workflowEnabled?.planner !== false,
+      chapterOutline: s.workflowEnabled?.chapterOutline !== false,
       writer: s.workflowEnabled?.writer !== false,
       polisher: s.workflowEnabled?.polisher !== false,
-      expander: s.workflowEnabled?.expander !== false,
-      storyReview: s.workflowEnabled?.storyReview !== false
+      // 复核已并入「润色 / 文字与剧情复核」工作流，旧字段跟随 polisher 供旧页面兼容
+      storyReview: s.workflowEnabled?.polisher !== false
     },
     // 生成前引导问答总开关（缺省开）
     planAsk: s.planAsk !== false,
@@ -356,7 +375,9 @@ export function settingsForClient(): Record<string, unknown> {
       content: s.globalSkill?.content ?? ""
     },
     digestEnabled: s.digestEnabled !== false,
-    digestCreateCharacters: s.digestCreateCharacters !== false
+    // 已合并：定稿归纳固定自动补齐人物卡；保留字段只为兼容尚未刷新的旧前端
+    digestCreateCharacters: true,
+    autoStoryReview: s.autoStoryReview === true
   };
 }
 

@@ -123,6 +123,12 @@ export function saveChapterContent(
   const found = readEntry(chapterId);
   if (!found) return null;
   const e = found.entry;
+  // 内容完全一致时不做落盘、不刷新 updated_at：
+  // 编辑器/复核在动作前会先保存当前稿；若正文未改，不应让正文版本号变化，
+  // 否则会把按内容版本判定的复核报告、修订对照等误判为过期。
+  if (e.user_version && e.user_version.content === content) {
+    return { content, updated_at: e.updated_at, word_count: countWords(content) };
+  }
   const now = Date.now();
   e.user_version = { content, at: now };
   e.updated_at = now;
