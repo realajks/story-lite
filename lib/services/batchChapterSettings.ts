@@ -100,6 +100,7 @@ export async function generateBatchChapterSettings(
   const selected = vol.chapters.filter((c) => ids.has(c.id)).sort((a, b) => a.chapter_no - b.chapter_no);
   if (selected.length === 0) throw new Error("本批没有可生成的章节");
   if (selected.some((c) => c.locked)) throw new Error("本批包含已锁定章节，锁定章节不能被重写");
+  if (selected.some((c) => c.settings_locked)) throw new Error("本批包含已锁定章设定的章节：章设定已锁定，不能被重写；请先解除章设定锁。");
   const selectedNos = selected.map((c) => c.chapter_no);
   if (new Set(selectedNos).size !== selectedNos.length) throw new Error("本批章节号重复");
 
@@ -107,6 +108,11 @@ export async function generateBatchChapterSettings(
     .filter((c) => c.locked)
     .sort((a, b) => a.chapter_no - b.chapter_no)
     .map((c) => ({ chapter_no: c.chapter_no, title: c.title || "未命名", summary: c.summary, prose_summary: c.prose_summary }));
+  // 章设定已锁定的章节不参与本批章设定生成；把其现有设定作为固定边界交给 AI（正文可能在本批重做，不用旧正文摘要）
+  const fixedSettingsChapters = vol.chapters
+    .filter((c) => c.settings_locked)
+    .sort((a, b) => a.chapter_no - b.chapter_no)
+    .map((c) => ({ chapter_no: c.chapter_no, title: c.title || "未命名", summary: c.summary }));
 
   let storylineBlock = storylineLinesForPrompt(storyId, vol.vol_no);
   if (storylineBlock) {
@@ -134,6 +140,7 @@ export async function generateBatchChapterSettings(
         },
         selectedChapters: selected.map((c) => ({ chapter_no: c.chapter_no, title: c.title })),
         lockedChapters,
+        fixedSettingsChapters,
         previousContext: buildPreviousContext(storyId, vol, selected),
         targetPlot: opts.targetPlot,
         specifiedPlot: opts.specifiedPlot,

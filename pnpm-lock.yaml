@@ -8,9 +8,15 @@ importers:
 
   .:
     dependencies:
+      '@tiptap/core':
+        specifier: ^3.30.6
+        version: 3.30.6(@tiptap/pm@3.30.6)
       '@tiptap/extension-placeholder':
         specifier: ^3.30.6
         version: 3.30.6(@tiptap/extensions@3.30.6(@tiptap/core@3.30.6(@tiptap/pm@3.30.6))(@tiptap/pm@3.30.6))
+      '@tiptap/pm':
+        specifier: ^3.30.6
+        version: 3.30.6
       '@tiptap/react':
         specifier: ^3.30.6
         version: 3.30.6(@floating-ui/dom@1.8.0)(@tiptap/core@3.30.6(@tiptap/pm@3.30.6))(@tiptap/pm@3.30.6)(@types/react-dom@19.2.5(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)

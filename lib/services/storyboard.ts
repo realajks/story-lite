@@ -6,7 +6,13 @@ import { getStory } from "./story.js";
 import { chapterDirById, readJSON, storyDir, withWriteLock, writeJSON } from "./storage.js";
 import { AIClient, type ChatMessage } from "../ai/client.js";
 import { getFeatureMaxTokens, getFeatureTemperature } from "./settings.js";
-import { storyboardRepairMessage, storyboardSystemPrompt, storyboardUserPrompt } from "../prompts/storyboard.js";
+import {
+  storyboardReanalyzeSystemPrompt,
+  storyboardReanalyzeUserPrompt,
+  storyboardRepairMessage,
+  storyboardSystemPrompt,
+  storyboardUserPrompt
+} from "../prompts/storyboard.js";
 import {
   DEFAULT_STORYBOARD_STRONG_TAGS,
   DEFAULT_STORYBOARD_TAGS,
@@ -21,13 +27,18 @@ import { getChapterContent } from "./content.js";
 import { stripHtml } from "../review/stats.js";
 import type { ChapterRow } from "./outline.js";
 
-export const STORYBOARD_SCHEMA_VERSION = 2;
+export const STORYBOARD_SCHEMA_VERSION = 3;
 
 export const END_BEAT_TYPES = [...DEFAULT_STORYBOARD_TAGS] as const;
 export type EndBeatType = string;
 export const STRONG_HOOK_TYPES: readonly string[] = [...DEFAULT_STORYBOARD_STRONG_TAGS];
 
 export type StoryboardStatus = "draft" | "confirmed";
+
+/** 重头戏角色：main=主重头戏（每章必须有 1 个），secondary=副重头戏（可选，最多 1 个） */
+export type StoryboardHighlightRole = "main" | "secondary" | "";
+/** 重头戏选择标准命中项 */
+export type StoryboardHighlightCriterion = "irreversible" | "inescapable" | "stakes";
 
 export interface StoryboardReveal {
   fact: string;
@@ -43,12 +54,11 @@ export interface StoryboardCast {
 
 export interface StoryboardSupplement {
   text: string;
-  kind: "plot" | "texture";
+  kind: "plot";
   confirmed: boolean;
 }
 
 export interface StoryboardEndBeat {
-  text: string;
   type: EndBeatType;
   is_chapter_hook: boolean;
 }
@@ -59,18 +69,26 @@ export interface StoryboardShot {
   title: string;
   where: string;
   time: string;
-  /** 承接上一镜：上一镜留下的行动结果/未完成目标/信息/物件状态/情绪如何触发进入本镜（第一镜为空） */
+  /** 承接上一镜：上一镜留下的结果/未完成目标/信息如何触发进入本镜（第一镜为空；只写事件层） */
   transition_from_prev?: string;
-  props: string[];
   cast: StoryboardCast[];
   pov: string;
+  /** 事件链：谁（为什么）→ 做了什么 → 谁/局面如何反应；允许链式 */
   conflict_action: string;
   reveals: StoryboardReveal[];
   value: { from: string; to: string };
   end_beat: StoryboardEndBeat;
+  /** 本章重头戏角色：独立于 11 个 end_beat 标签 */
+  highlight_role: StoryboardHighlightRole;
+  /** 选择重头戏的理由 / 本镜必须写透的点 */
+  highlight_reason: string;
+  /** 实际命中的三条选择标准 */
+  highlight_criteria: StoryboardHighlightCriterion[];
   word_budget: number;
   forbidden: string[];
   supplements: StoryboardSupplement[];
+  /** 质感目标：只写要什么效果/潜台词，不写具体动作、表情、语气或台词 */
+  texture_goal: string;
   lines: string[];
   foreshadow: { setup: string; note: string; resolves: string[] };
   carries_to_next: boolean;
@@ -80,11 +98,10 @@ export interface StoryboardFrame {
   pov_plan: string;
   storylines_progress: { line_id: string; summary: string }[];
   cross_chapter: { from_prev?: string; to_next?: boolean; note?: string };
-  notes?: string;
 }
 
 export interface Storyboard {
-  schema_version: 2;
+  schema_version: 3;
   chapter_id: string;
   target_words: number;
   status: StoryboardStatus;
@@ -127,6 +144,36 @@ function num(v: unknown, fallback: number): number {
 
 function bool(v: unknown): boolean {
   return v === true || v === "true" || v === 1 || v === "1";
+}
+
+const HIGHLIGHT_CRITERION_ALIASES: Record<string, StoryboardHighlightCriterion> = {
+  irreversible: "irreversible",
+  "不可逆变化": "irreversible",
+  "不可逆": "irreversible",
+  inescapable: "inescapable",
+  "逃不掉的现场": "inescapable",
+  "现场": "inescapable",
+  stakes: "stakes",
+  "筹码代价": "stakes",
+  "筹码/代价": "stakes",
+  "筹码和代价": "stakes"
+};
+
+function normalizeHighlightRole(v: unknown): StoryboardHighlightRole {
+  const raw = str(v, 20).toLowerCase();
+  return raw === "main" || raw === "secondary" ? raw : "";
+}
+
+function normalizeHighlightCriteria(v: unknown): StoryboardHighlightCriterion[] {
+  const arr = Array.isArray(v) ? v : typeof v === "string" ? v.split(/[、,，;；|\s]+/) : [];
+  const out: StoryboardHighlightCriterion[] = [];
+  for (const x of arr) {
+    const raw = str(x, 30);
+    const key = HIGHLIGHT_CRITERION_ALIASES[raw.toLowerCase()] || HIGHLIGHT_CRITERION_ALIASES[raw];
+    if (key && !out.includes(key)) out.push(key);
+    if (out.length >= 3) break;
+  }
+  return out;
 }
 
 function storyboardFileForChapter(chapterId: string): string | null {
@@ -189,9 +236,11 @@ function normalizeSupplements(v: unknown): StoryboardSupplement[] {
     const o: Record<string, unknown> = x && typeof x === "object" ? x as Record<string, unknown> : { text: x };
     const text = str(o.text, 260);
     if (!text) continue;
+    // 新结构只保留剧情补丁；旧数据里的质感补丁（具体表演）不再进入成章。
+    if (o.kind !== "plot") continue;
     out.push({
       text,
-      kind: o.kind === "plot" ? "plot" : "texture",
+      kind: "plot",
       confirmed: bool(o.confirmed)
     });
     if (out.length >= 6) break;
@@ -218,6 +267,7 @@ export function normalizeStoryboard(
   const rawShots = Array.isArray(o.shots) ? o.shots.slice(0, 12) : [];
   const shots: StoryboardShot[] = [];
   const usedIds = new Set<string>();
+  const legacyHighlights: number[] = [];
   for (let i = 0; i < rawShots.length; i += 1) {
     const item = rawShots[i];
     if (!item || typeof item !== "object") continue;
@@ -229,6 +279,11 @@ export function normalizeStoryboard(
     const endObj = so.end_beat && typeof so.end_beat === "object" ? so.end_beat as Record<string, unknown> : {};
     const valueObj = so.value && typeof so.value === "object" ? so.value as Record<string, unknown> : {};
     const fsObj = so.foreshadow && typeof so.foreshadow === "object" ? so.foreshadow as Record<string, unknown> : {};
+    const hasRoleField = Boolean(str(so.highlight_role, 20));
+    const highlight_role = hasRoleField ? normalizeHighlightRole(so.highlight_role) : "";
+    const legacyHighlight = !hasRoleField && bool(so.highlight ?? so.is_highlight);
+    if (legacyHighlight) legacyHighlights.push(i);
+    const highlighted = Boolean(highlight_role) || legacyHighlight;
 
     shots.push({
       id,
@@ -237,14 +292,12 @@ export function normalizeStoryboard(
       where: str(so.where, 120),
       time: str(so.time, 120),
       transition_from_prev: str(so.transition_from_prev, 500) || undefined,
-      props: strList(so.props, 2, 40),
       cast: normalizeCast(so.cast),
       pov: str(so.pov, 40),
       conflict_action: str(so.conflict_action ?? so.summary, 700),
       reveals: normalizeReveals(so.reveals),
       value: { from: str(valueObj.from, 80), to: str(valueObj.to, 80) },
       end_beat: {
-        text: str(endObj.text, 160),
         type: normalizeEndType(
           endObj.type,
           i === rawShots.length - 1
@@ -253,9 +306,13 @@ export function normalizeStoryboard(
         ),
         is_chapter_hook: false
       },
+      highlight_role,
+      highlight_reason: highlighted ? str(so.highlight_reason ?? so.highlightReason, 200) : "",
+      highlight_criteria: highlighted ? normalizeHighlightCriteria(so.highlight_criteria) : [],
       word_budget: Math.max(0, Math.min(2000, Math.round(num(so.word_budget ?? so.words, 0)))),
       forbidden: strList(so.forbidden, 4, 100),
       supplements: normalizeSupplements(so.supplements),
+      texture_goal: str(so.texture_goal, 300),
       lines: strList(so.lines, 8, 80),
       foreshadow: {
         setup: str(fsObj.setup, 300),
@@ -264,6 +321,26 @@ export function normalizeStoryboard(
       },
       carries_to_next: bool(so.carries_to_next)
     });
+  }
+  // 旧版只有 highlight 布尔值、没有角色：按预算高的优先补成 1 主（不足 2 个时）＋ 1 副。
+  if (legacyHighlights.length) {
+    const order = [...legacyHighlights].sort(
+      (a, b) => (shots[b].word_budget - shots[a].word_budget) || (a - b)
+    );
+    for (const idx of order) {
+      const shot = shots[idx];
+      if (shots.some((s) => s.highlight_role === "main")) {
+        if (!shots.some((s) => s.highlight_role === "secondary")) {
+          shot.highlight_role = "secondary";
+        } else {
+          shot.highlight_role = "";
+          shot.highlight_reason = "";
+          shot.highlight_criteria = [];
+        }
+      } else {
+        shot.highlight_role = "main";
+      }
+    }
   }
   if (!shots.length) return null;
   shots.forEach((s, i) => {
@@ -301,8 +378,7 @@ export function normalizeStoryboard(
         ...(str(cross.from_prev, 300) ? { from_prev: str(cross.from_prev, 300) } : {}),
         to_next: bool(cross.to_next),
         ...(str(cross.note, 500) ? { note: str(cross.note, 500) } : {})
-      },
-      ...(str(f.notes, 1000) ? { notes: str(f.notes, 1000) } : {})
+      }
     },
     shots,
     self_check,
@@ -349,9 +425,8 @@ export function auditStoryboard(
     if (!s.time.trim()) w.push(`${label} 缺时间 time`);
     if (!s.cast.length) w.push(`${label} 缺出场人物 cast`);
     if (!s.pov.trim()) w.push(`${label} 缺视角 pov`);
-    if (!s.conflict_action.trim()) w.push(`${label} 缺核心冲突动作 conflict_action`);
+    if (!s.conflict_action.trim()) w.push(`${label} 缺事件链 conflict_action`);
     if (!s.value.from.trim() || !s.value.to.trim()) w.push(`${label} 缺价值变化 value.from/to`);
-    if (!s.end_beat.text.trim()) w.push(`${label} 缺落点 end_beat.text`);
     if (!(s.word_budget > 0)) w.push(`${label} 字数预算无效`);
     if (!config.tags.includes(s.end_beat.type)) {
       w.push(`${label} 落点标签「${s.end_beat.type}」不在方法标签表（${config.tags.join("、")}）`);
@@ -371,7 +446,7 @@ export function auditStoryboard(
       if (!foreshadowExists(chapter.story_id, id)) unknownForeshadows += 1;
     }
     for (const sup of s.supplements) {
-      if (sup.kind === "plot" && !sup.confirmed) plotSupplements += 1;
+      if (!sup.confirmed) plotSupplements += 1;
     }
   });
   if (unknownLines) w.push(`有 ${unknownLines} 个故事线 id 不存在`);
@@ -382,6 +457,45 @@ export function auditStoryboard(
   if (last && config.strong_tags.length && !config.strong_tags.includes(last.end_beat.type)) {
     w.push(`最后一镜落点类型「${last.end_beat.type}」不在方法强标签（${config.strong_tags.join("、")}）`);
   }
+
+  const mainShots = sb.shots.filter((s) => s.highlight_role === "main");
+  const secondaryShots = sb.shots.filter((s) => s.highlight_role === "secondary");
+  if (mainShots.length !== 1) {
+    w.push(`本章主重头戏为 ${mainShots.length} 个（必须且只能有 1 个）`);
+  }
+  if (secondaryShots.length > 1) {
+    w.push(`本章副重头戏为 ${secondaryShots.length} 个（最多 1 个）`);
+  }
+  for (const s of [...mainShots, ...secondaryShots]) {
+    const roleLabel = s.highlight_role === "main" ? "主重头戏" : "副重头戏";
+    if (!s.highlight_reason.trim()) w.push(`分镜 ${s.seq} 是${roleLabel}但缺少选择理由 highlight_reason`);
+    if (!s.highlight_criteria.length) w.push(`分镜 ${s.seq} 是${roleLabel}但没有列出命中的标准 highlight_criteria`);
+  }
+  if (target > 0) {
+    const main = mainShots[0];
+    if (main && main.word_budget < Math.ceil(target * 0.4)) {
+      w.push(`主重头戏（分镜 ${main.seq}）预算 ${main.word_budget}，低于目标字数的 40%（${Math.ceil(target * 0.4)}）`);
+    }
+    for (const s of secondaryShots) {
+      if (s.word_budget < Math.ceil(target * 0.25)) {
+        w.push(`副重头戏（分镜 ${s.seq}）预算 ${s.word_budget}，低于目标字数的 25%（${Math.ceil(target * 0.25)}）`);
+      }
+    }
+    const highlightBudget = [...mainShots, ...secondaryShots].reduce((a, s) => a + (Number(s.word_budget) || 0), 0);
+    if (highlightBudget > Math.floor(target * 0.7)) {
+      w.push(`主/副重头戏预算合计 ${highlightBudget}，超过目标字数的 70%（${Math.floor(target * 0.7)}）`);
+    }
+    for (const s of sb.shots.filter((x) => x.highlight_role === "")) {
+      if (s.word_budget < 350) {
+        w.push(`普通分镜 ${s.seq} 预算 ${s.word_budget}，低于 350 字`);
+      }
+    }
+  }
+  sb.shots.forEach((s, i) => {
+    if (s.end_beat.type === "重头戏") {
+      w.push(`分镜 ${i + 1} 把“重头戏”写进了落点标签；重头戏是独立标记，应使用 highlight_role，并保留 11 个标签之一`);
+    }
+  });
 
   for (const lineId of chapter.lines ?? []) {
     const sl = getStoryline(chapter.story_id, lineId);
@@ -482,7 +596,7 @@ function previousFrameOf(prev: ChapterRow): string {
   return [
     sb.frame.pov_plan ? `POV 方案：${sb.frame.pov_plan}` : "",
     sb.frame.cross_chapter?.note ? `上一章跨章说明：${sb.frame.cross_chapter.note}` : "",
-    last ? `上一章末镜落点：${last.end_beat.text}（${last.end_beat.type}）` : "",
+    last ? `上一章末镜事件链：${last.conflict_action}（${last.end_beat.type}）` : "",
     last?.carries_to_next ? "上一章末镜标记 carries_to_next=true" : ""
   ].filter(Boolean).join("\n");
 }
@@ -660,6 +774,168 @@ function issueCount(sb: Storyboard, chapter: ChapterRow, config: StoryboardMetho
   const audit = auditStoryboard(sb, chapter, config);
   const self = sb.self_check.passed ? [] : sb.self_check.issues;
   return new Set([...audit, ...self]).size;
+}
+
+/**
+ * 全章校准结果对齐：
+ * - 必须保留原镜头数量；优先按原 id 对齐，id 缺失时按顺序回退并提示；
+ * - 锁定作者选定的主/副重头戏，不采信 AI 对 highlight_role 的改写；
+ * - 普通镜头不保留 highlight_reason/highlight_criteria。
+ */
+function alignReanalysis(
+  current: Storyboard,
+  ai: Storyboard
+): { storyboard: Storyboard; issues: string[] } | null {
+  if (ai.shots.length !== current.shots.length) {
+    return null;
+  }
+  const byId = new Map(ai.shots.map((s) => [s.id, s]));
+  const allIdsMatch = current.shots.every((s) => byId.has(s.id));
+  const issues: string[] = [];
+  let ordered: StoryboardShot[];
+  if (allIdsMatch) {
+    ordered = current.shots.map((s) => byId.get(s.id)!);
+  } else {
+    ordered = ai.shots;
+    issues.push("AI 未按原 id 逐镜回写；已按顺序对应。请检查是否保持了原分镜顺序。");
+  }
+
+  const shots = ordered.map((s, i) => {
+    const cur = current.shots[i];
+    const role = cur.highlight_role;
+    return {
+      ...s,
+      id: cur.id,
+      seq: i + 1,
+      highlight_role: role,
+      highlight_reason: role ? s.highlight_reason : "",
+      highlight_criteria: role ? s.highlight_criteria : []
+    };
+  });
+
+  return {
+    storyboard: {
+      ...ai,
+      shots
+    },
+    issues
+  };
+}
+
+function prepareReanalysis(
+  raw: unknown,
+  current: Storyboard,
+  chapter: ChapterRow,
+  method: ReturnType<typeof getStoryboardMethod>
+): { storyboard: Storyboard | null; issues: string[] } {
+  const sb = normalizeStoryboard(raw, chapter, method.config);
+  if (!sb) return { storyboard: null, issues: ["AI 未返回有效分镜（缺少 shots）"] };
+  const aligned = alignReanalysis(current, sb);
+  if (!aligned) {
+    return {
+      storyboard: null,
+      issues: [`全章校准必须保持 ${current.shots.length} 个分镜和原顺序/原 id；当前返回 ${sb.shots.length} 个。`]
+    };
+  }
+  const audit = auditStoryboard(aligned.storyboard, chapter, method.config);
+  const self = aligned.storyboard.self_check.passed ? [] : aligned.storyboard.self_check.issues;
+  return {
+    storyboard: aligned.storyboard,
+    issues: [...new Set([...aligned.issues, ...audit, ...self])]
+  };
+}
+
+/**
+ * 重头戏位置调整后的全章校准：
+ * 保留作者已经选定的主/副重头戏与当前镜头结构，重新分析并改写全部分镜元素。
+ */
+export async function reanalyzeStoryboard(
+  client: AIClient,
+  chapterId: string,
+  opts?: { signal?: AbortSignal }
+): Promise<StoryboardGenerateResult> {
+  const { signal } = opts ?? {};
+  const ch = getChapter(chapterId);
+  if (!ch) throw new Error("章节不存在");
+  const current = getStoryboard(chapterId);
+  if (!current) throw new Error("本章还没有分镜细纲，无法全章校准");
+  const mainShots = current.shots.filter((s) => s.highlight_role === "main");
+  const secondaryShots = current.shots.filter((s) => s.highlight_role === "secondary");
+  if (mainShots.length !== 1) {
+    throw new Error(`全章校准需要恰好 1 个主重头戏，当前为 ${mainShots.length} 个`);
+  }
+  if (secondaryShots.length > 1) {
+    throw new Error(`全章校准最多 1 个副重头戏，当前为 ${secondaryShots.length} 个`);
+  }
+
+  const story = getStory(ch.story_id);
+  const method = storyboardMethodForChapter(chapterId);
+  const messages: ChatMessage[] = [
+    {
+      role: "system",
+      content: storyboardReanalyzeSystemPrompt({ name: method.name, config: method.config, body: method.body })
+    },
+    {
+      role: "user",
+      content: storyboardReanalyzeUserPrompt({
+        storyTitle: story?.title || "",
+        genre: story?.genre || "",
+        storyNotes: story?.story_notes || "",
+        chapterNo: ch.chapter_no,
+        chapterTitle: ch.title || "",
+        chapterSummary: ch.summary || "",
+        targetWords: Math.max(500, Math.round(Number(ch.word_target) || 3000)),
+        storyboard: current
+      })
+    }
+  ];
+
+  const firstRaw = await client.chatJSON<unknown>(messages, {
+    signal,
+    temperature: getFeatureTemperature("chapterOutline"),
+    maxTokens: getFeatureMaxTokens("chapterOutline")
+  });
+  const first = prepareReanalysis(firstRaw, current, ch, method);
+  let final = first.storyboard;
+  let finalIssues = first.issues;
+
+  if ((!final || finalIssues.length > 0) && !signal?.aborted) {
+    const repairMessages: ChatMessage[] = [
+      ...messages,
+      {
+        role: "user",
+        content: storyboardRepairMessage([
+          `全章校准必须保持 ${current.shots.length} 个分镜、原顺序和每镜原 id；主/副重头戏保持为当前锁定角色。`,
+          ...finalIssues
+        ])
+      }
+    ];
+    try {
+      const secondRaw = await client.chatJSON<unknown>(repairMessages, {
+        signal,
+        temperature: getFeatureTemperature("chapterOutline"),
+        maxTokens: getFeatureMaxTokens("chapterOutline")
+      });
+      const second = prepareReanalysis(secondRaw, current, ch, method);
+      const better = second.storyboard && (
+        !final || second.issues.length < finalIssues.length
+      );
+      if (better) {
+        final = second.storyboard;
+        finalIssues = second.issues;
+      }
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      console.warn("[storyboard] 全章校准修复重试失败，保留第一版：", (e as Error).message);
+    }
+  }
+
+  if (!final) {
+    throw new Error(`全章校准失败：${finalIssues[0] || "AI 未返回有效分镜"}`);
+  }
+
+  const saved = await persistGeneratedStoryboard(chapterId, final, ch, client.model, method);
+  return { storyboard: saved, warnings: [...new Set(finalIssues)] };
 }
 
 /**

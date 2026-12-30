@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { generateChapterDraftFromPlanStreamed } from "@/lib/review/writerPlan";
 import { getChapter } from "@/lib/services/outline";
+import { CHAPTER_LOCKED_MESSAGE } from "@/lib/services/content";
 import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/services/settings";
 import { startJob, endJob, jobSignal, abortJob, type JobKind } from "@/lib/services/jobs";
 import { runWritingPreflight } from "@/lib/services/writingPreflight";
@@ -17,8 +18,12 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function POST(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   try {
-    if (!getChapter(id)) {
+    const chapter = getChapter(id);
+    if (!chapter) {
       return new Response(JSON.stringify({ error: "章节不存在" }), { status: 404, headers: { "Content-Type": "application/json" } });
+    }
+    if (chapter.locked) {
+      return new Response(JSON.stringify({ error: CHAPTER_LOCKED_MESSAGE }), { status: 409, headers: { "Content-Type": "application/json" } });
     }
     if (!isWorkflowEnabled("writer")) {
       return new Response(JSON.stringify({ error: "工作流「writer」未启用（AI 设置 → 工作流编辑器开启）" }), { status: 400, headers: { "Content-Type": "application/json" } });

@@ -208,6 +208,73 @@ export interface StoryReviewApplyResult {
   word_count: number;
 }
 
+// ===== 去AI味（独立工作流）=====
+
+export type DeAISeverity = "major" | "minor" | "suggestion";
+
+export interface DeAIIssue {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  severity: DeAISeverity;
+  paragraph_index?: number;
+  quote?: string;
+  reason: string;
+  suggestion: string;
+  confidence: number;
+}
+
+export type DeAIFailureStage =
+  | "schema"
+  | "parse"
+  | "location"
+  | "request"
+  | "no_content"
+  | "disabled"
+  | "model_unavailable"
+  | "other";
+
+export interface DeAIReport {
+  schema_version: 1;
+  status: "completed" | "incomplete";
+  scanned_at: number;
+  content_updated_at: number;
+  content_hash: string;
+  template_name: string;
+  template_hash: string;
+  issues: DeAIIssue[];
+  failure_reason?: string;
+  failure_stage?: DeAIFailureStage;
+  validation_errors?: string[];
+  raw_output?: string;
+  raw_output_truncated?: boolean;
+}
+
+export interface DeAIView {
+  report: DeAIReport | null;
+  stale: boolean;
+}
+
+export interface DeAIRevision {
+  original: string;
+  revised: string;
+  note: string;
+  content_updated_at: number;
+  word_count: number;
+  deai_scanned_at: number;
+  template_name: string;
+  applied: { id: string; rule_id: string; rule_name: string }[];
+  skipped: { id: string; reason: string }[];
+}
+
+export interface DeAIApplyResult {
+  ok: boolean;
+  backed_up: boolean;
+  content: string;
+  updated_at: number;
+  word_count: number;
+}
+
 export type WorkRunStatus = "running" | "done" | "failed" | "cancelled";
 export type WorkStepStatus = "waiting" | "running" | "done" | "failed" | "skipped" | "cancelled";
 
@@ -372,6 +439,7 @@ export interface Chapter {
   detail_plan?: { min?: number; max?: number; word?: number };
   lines?: string[]; // 本章推进的故事线 id（多线规划）
   locked?: boolean;         // 锁定定稿（重生成章纲时保留，作为后续规划事实边界）
+  settings_locked?: boolean; // 锁定章设定（批量成章不改写章设定、不做 AI 分析；分镜/正文照常）
   prose_summary?: string;   // 定稿归纳产出的章剧情摘要
   digested_at?: number;     // 最近定稿归纳时间
   hook?: string;
@@ -546,7 +614,7 @@ export interface ChapterDetail {
   detail_generated_at?: number | null; // 本章细纲最近生成时间（detail.json mtime）
 }
 
-// ===== 章节分镜细纲（微观剧情分镜）=====
+// ===== 章节分镜细纲（事件分镜）=====
 
 export type StoryboardEndBeatType = string;
 
@@ -564,15 +632,17 @@ export interface StoryboardCast {
 
 export interface StoryboardSupplement {
   text: string;
-  kind: "plot" | "texture";
+  kind: "plot";
   confirmed: boolean;
 }
 
 export interface StoryboardEndBeat {
-  text: string;
   type: StoryboardEndBeatType;
   is_chapter_hook: boolean;
 }
+
+export type StoryboardHighlightRole = "main" | "secondary" | "";
+export type StoryboardHighlightCriterion = "irreversible" | "inescapable" | "stakes";
 
 export interface StoryboardShot {
   id: string;
@@ -581,16 +651,24 @@ export interface StoryboardShot {
   where: string;
   time: string;
   transition_from_prev?: string;
-  props: string[];
   cast: StoryboardCast[];
   pov: string;
+  /** 事件链：谁（为什么）→ 做了什么 → 谁/局面如何反应 */
   conflict_action: string;
   reveals: StoryboardReveal[];
   value: { from: string; to: string };
   end_beat: StoryboardEndBeat;
+  /** 本章重头戏角色：main=主（每章 1 个），secondary=副（可选 1 个） */
+  highlight_role?: StoryboardHighlightRole;
+  /** 选择重头戏的理由 / 本镜必须写透的点 */
+  highlight_reason?: string;
+  /** 实际命中的三条选择标准 */
+  highlight_criteria?: StoryboardHighlightCriterion[];
   word_budget: number;
   forbidden: string[];
   supplements: StoryboardSupplement[];
+  /** 质感目标：只写效果/潜台词，不写具体演法 */
+  texture_goal: string;
   lines: string[];
   foreshadow: { setup: string; note: string; resolves: string[] };
   carries_to_next: boolean;
@@ -600,11 +678,10 @@ export interface StoryboardFrame {
   pov_plan: string;
   storylines_progress: { line_id: string; summary: string }[];
   cross_chapter: { from_prev?: string; to_next?: boolean; note?: string };
-  notes?: string;
 }
 
 export interface Storyboard {
-  schema_version: 2;
+  schema_version: 3;
   chapter_id: string;
   target_words: number;
   status: "draft" | "confirmed";
@@ -623,6 +700,28 @@ export interface StoryboardMethodConfig {
   tags: string[];
   strong_tags: string[];
   budget_tolerance: number;
+}
+
+// ===== 成章正文 → 分镜的段落归属（只用于显示重头戏底色） =====
+
+export interface ShotMapRangeView {
+  shot_id: string;
+  from: number;
+  to: number;
+  seq: number;
+  title: string;
+  role: StoryboardHighlightRole;
+  reason: string;
+  criteria: StoryboardHighlightCriterion[];
+}
+
+export interface ShotMapView {
+  map: unknown;
+  ranges: ShotMapRangeView[];
+  stale: boolean;
+  paragraph_count: number;
+  can_generate: boolean;
+  reason: "ready" | "stale" | "no_map" | "no_content" | "no_storyboard" | "no_highlight";
 }
 
 // ===== 成章写前检查 =====
@@ -680,7 +779,7 @@ export interface Settings {
   provider: string;
   providers: Record<string, ProviderInfo>;
   temperature: number;
-  perFeature?: { material: number; planner: number; chapterOutline: number; writer: number; polisher: number; storyReview: number; assistant: number };
+  perFeature?: { material: number; planner: number; chapterOutline: number; writer: number; modify: number; polisher: number; deai: number; deaiRevise?: number; storyReview: number; assistant: number };
   maxTokens?: Record<string, number>;
   maxTokenDefaults?: Record<string, number>;
   maxTokenMin?: Record<string, number>;

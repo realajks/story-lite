@@ -137,6 +137,8 @@ export interface ChapterRow {
   conflict_form?: string;
   /** 锁定定稿：用户宣告本章正文/内容为定稿；卷章纲重生成时保留不归档，作为后续规划的事实边界 */
   locked?: boolean;
+  /** 锁定章设定：批量成章不改写章设定、不做章设定 AI 分析（分镜/正文照常）；卷章目重生成时保留本章，手动修改不受影响 */
+  settings_locked?: boolean;
   /** 定稿归纳产出的章剧情摘要（覆盖式更新；无=尚未运行「📋 定稿归纳」） */
   prose_summary?: string;
   /** 最近一次定稿归纳时间 */
@@ -1128,7 +1130,7 @@ export async function regenerateVolumeChapters(
         rhythm: (() => {
           const prior = [
             ...(prevVolume ? (prevVolume.chapters ?? []).slice(-3) : []),
-            ...vol.chapters.filter((c) => c.locked)
+            ...vol.chapters.filter((c) => c.locked || c.settings_locked)
           ];
           return chapterRhythmLines(prior, 5);
         })()
@@ -1180,7 +1182,7 @@ export async function regenerateVolumeChapters(
 
   const rhythmPrior = [
     ...(prevVolume ? (prevVolume.chapters ?? []).slice(-2) : []),
-    ...vol.chapters.filter((c) => c.locked).slice(-2)
+    ...vol.chapters.filter((c) => c.locked || c.settings_locked).slice(-2)
   ];
   const chapterAudit = auditChapterRhythm(
     chapters.map((ch) => ({
@@ -1201,8 +1203,8 @@ export async function regenerateVolumeChapters(
     const vDir = volumeDirById(dir, vol.id);
     if (!vDir) throw new Error("卷不存在");
 
-    // 锁定章保留（不归档）：只有未锁定的旧章作废（目录整体改名 .legacy-<ts> 留档）
-    const preservedIds = new Set(vol.chapters.filter((c) => c.locked).map((c) => c.id));
+    // 锁定章（整章定稿 / 章设定锁）保留（不归档）：只有未锁定的旧章作废（目录整体改名 .legacy-<ts> 留档）
+    const preservedIds = new Set(vol.chapters.filter((c) => c.locked || c.settings_locked).map((c) => c.id));
     const preservedDirNos: number[] = [];
     const archivedIds: string[] = [];
     for (const c of listChapterDirs(vDir)) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { workApi } from "../api/client";
 import type { WorkRun, WorkStep, WorkStepStatus } from "../types";
@@ -46,6 +46,26 @@ function runProgressText(run: WorkRun): string {
   return running ? `${done}/${run.steps.length} 项完成 · ${running.label}` : `${done}/${run.steps.length} 项完成`;
 }
 
+function AutoScrollPre({ text, follow, tall = false }: { text: string; follow: boolean; tall?: boolean }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const atBottomRef = useRef(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !follow || !atBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [text, follow]);
+  return (
+    <pre
+      ref={ref}
+      style={tall ? proseLogStyle : logStyle}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+      }}
+    >{text}</pre>
+  );
+}
+
 function StepDetail({ step }: { step: WorkStep }) {
   const logs = step.logs;
   const hasLogs = Boolean(logs?.reasoning || logs?.prose || logs?.info?.length);
@@ -67,13 +87,13 @@ function StepDetail({ step }: { step: WorkStep }) {
       {logs?.reasoning && (
         <details style={{ marginTop: 8 }} open={step.status === "running"}>
           <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--text-dim)" }}>🧠 思考过程</summary>
-          <pre style={logStyle}>{logs.reasoning}</pre>
+          <AutoScrollPre text={logs.reasoning} follow={step.status === "running"} />
         </details>
       )}
       {logs?.prose && (
         <details style={{ marginTop: 8 }} open={step.status === "running"}>
           <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--text-dim)" }}>✍️ 正文输出</summary>
-          <pre style={logStyle}>{logs.prose}</pre>
+          <AutoScrollPre text={logs.prose} follow={step.status === "running"} tall />
         </details>
       )}
       {logs?.info?.length ? (
@@ -89,7 +109,7 @@ function StepDetail({ step }: { step: WorkStep }) {
 const logStyle = {
   margin: "6px 0 0",
   padding: 8,
-  maxHeight: 240,
+  height: 240,
   overflow: "auto",
   whiteSpace: "pre-wrap" as const,
   wordBreak: "break-word" as const,
@@ -97,6 +117,14 @@ const logStyle = {
   lineHeight: 1.7,
   background: "var(--bg-elev2)",
   borderRadius: 6
+};
+
+// 生成正文模块至少占半屏，内容更长时最多到 80vh 再内部滚动，保留运行中自动跟随最新行。
+const proseLogStyle = {
+  ...logStyle,
+  height: "auto",
+  minHeight: "50vh",
+  maxHeight: "80vh"
 };
 
 export default function WorkCenterModal({ onClose }: { onClose: () => void }) {

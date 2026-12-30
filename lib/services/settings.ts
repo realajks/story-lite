@@ -3,32 +3,37 @@ import { AIClient, type ProviderSetting } from "../ai/client.js";
 import { configFile, writeJSON, readJSON } from "./storage.js";
 
 export const PROVIDER_NAMES: ProviderName[] = [
-  "deepseek", "gemini", "glm", "opencode", "custom", "local"
+  "deepseek", "gemini", "gemini_wenyunai", "glm", "opencode", "openai", "custom", "local"
 ];
 
 export const PROVIDER_LABELS: Record<ProviderName, string> = {
   deepseek: "DeepSeek",
   gemini: "Gemini (Google)",
+  gemini_wenyunai: "Gemini（wenyunai）",
   glm: "GLM (智谱)",
   opencode: "OpenCode（Go 订阅）",
+  openai: "OpenAI",
   custom: "自定义 (OpenAI 兼容)",
   local: "本地 AI（自动发现模型）"
 };
 
 /** 功能环节（温度/输出上限统一按工作流名做键，避免 detect/polish 与 UI 键错位的历史 bug） */
-export type FeatureName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview" | "assistant";
+export type FeatureName = "material" | "planner" | "chapterOutline" | "writer" | "modify" | "polisher" | "deai" | "deaiRevise" | "storyReview" | "assistant";
 
 /** 工作流（每个工作流可指定不同大模型提供方） */
-export type WorkflowName = "material" | "planner" | "chapterOutline" | "writer" | "polisher" | "storyReview" | "assistant";
+export type WorkflowName = "material" | "planner" | "chapterOutline" | "writer" | "modify" | "polisher" | "deai" | "deaiRevise" | "storyReview" | "assistant";
 
-export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "chapterOutline", "writer", "polisher", "storyReview", "assistant"];
+export const WORKFLOW_NAMES: WorkflowName[] = ["material", "planner", "chapterOutline", "writer", "modify", "polisher", "deai", "deaiRevise", "storyReview", "assistant"];
 
 export const WORKFLOW_LABELS: Record<WorkflowName, string> = {
   material: "资料分析",
   planner: "规划 / 定稿归纳",
   chapterOutline: "章纲 / 细纲",
   writer: "成章",
+  modify: "正文修改",
   polisher: "润色 / 文字与剧情复核",
+  deai: "去AI味 · 检测",
+  deaiRevise: "去AI味 · 改写",
   storyReview: "文字与剧情复核（旧）",
   assistant: "AI 辅助"
 };
@@ -39,7 +44,10 @@ export const DEFAULT_PER_FEATURE: Record<FeatureName, number> = {
   planner: 0.7,
   chapterOutline: 0.7,
   writer: 0.7,
+  modify: 0.8,
   polisher: 0.4,
+  deai: 0.3,
+  deaiRevise: 0.35,
   storyReview: 0.2,
   assistant: 0.4
 };
@@ -58,7 +66,7 @@ export const THINKING_MODE_LABELS: Record<ThinkingMode, string> = {
 export type BudgetKey = WorkflowName | "characters" | "summarize";
 
 export const BUDGET_KEYS: BudgetKey[] = [
-  "material", "planner", "chapterOutline", "writer", "polisher", "storyReview", "assistant", "characters", "summarize"
+  "material", "planner", "chapterOutline", "writer", "modify", "polisher", "deai", "deaiRevise", "storyReview", "assistant", "characters", "summarize"
 ];
 
 export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
@@ -66,7 +74,10 @@ export const DEFAULT_MAX_TOKENS: Record<BudgetKey, number> = {
   planner: 16384,   // 整书/卷级大纲、卷纲、提问、卷重生成
   chapterOutline: 32000, // 章纲/分镜细纲生成与章级 AI 分析（推理模型思考也占额度）
   writer: 32000,    // 成章（整章 + 推理；推理模型思维也占额度）
+  modify: 12000,    // 修改模式 · AI 插入一段剧情
   polisher: 16000,  // 润色
+  deai: 32000,      // 去AI味检测（全章扫描问题清单 JSON；推理也占额度）
+  deaiRevise: 16000, // 去AI味局部贴片改写（仅勾选病灶段落）
   storyReview: 32000, // 结构化文字与剧情复核报告（推理型模型的思考也占输出额度）
   assistant: 16384, // AI 助手对话 + 动作 JSON（复杂内容调整留足输出）
   characters: 8000, // 角色建议（AI 出 4-10 个角色）
@@ -79,7 +90,10 @@ export const MAX_TOKEN_MIN: Record<BudgetKey, number> = {
   planner: 4096,
   chapterOutline: 4096,
   writer: 4096,
+  modify: 4096,
   polisher: 4096,
+  deai: 4096,
+  deaiRevise: 4096,
   storyReview: 4096,
   assistant: 4096,
   characters: 4096,
@@ -230,12 +244,13 @@ export function resolveClientFor(workflow: WorkflowName, override?: string): AIC
     return client;
   }
   const s = getSettings();
-  const rawProvider = s.workflowProvider?.[workflow];
+  const fallbackWf: WorkflowName | null = workflow === "deaiRevise" && !s.workflowModel?.deaiRevise?.trim() ? "deai" : null;
+  const rawProvider = (fallbackWf ? s.workflowProvider?.[fallbackWf] : undefined) ?? s.workflowProvider?.[workflow];
   // 每个工作流未显式指定提供方时默认 DeepSeek，不再“跟随全局提供方”。
   const provider: ProviderName = rawProvider && PROVIDER_NAMES.includes(rawProvider as ProviderName)
     ? (rawProvider as ProviderName)
     : "deepseek";
-  const model = s.workflowModel?.[workflow]?.trim();
+  const model = (fallbackWf ? s.workflowModel?.[fallbackWf]?.trim() : undefined) || s.workflowModel?.[workflow]?.trim();
   if (!model) {
     throw new Error(`工作流「${WORKFLOW_LABELS[workflow] ?? workflow}」未配置具体模型，请先在 AI 设置中填写模型。`);
   }
@@ -249,6 +264,9 @@ export function resolveClientFor(workflow: WorkflowName, override?: string): AIC
 /** 工作流是否参与（默认参与） */
 export function isWorkflowEnabled(w: WorkflowName): boolean {
   const s = getSettings();
+  if (w === "deaiRevise" && s.workflowEnabled?.deaiRevise === undefined) {
+    return s.workflowEnabled?.deai !== false;
+  }
   return s.workflowEnabled?.[w] !== false;
 }
 
@@ -341,7 +359,10 @@ export function settingsForClient(): Record<string, unknown> {
       planner: featMap.planner ?? DEFAULT_PER_FEATURE.planner,
       chapterOutline: featMap.chapterOutline ?? DEFAULT_PER_FEATURE.chapterOutline,
       writer: featMap.writer ?? DEFAULT_PER_FEATURE.writer,
+      modify: featMap.modify ?? DEFAULT_PER_FEATURE.modify,
       polisher: featMap.polisher ?? DEFAULT_PER_FEATURE.polisher,
+      deai: featMap.deai ?? DEFAULT_PER_FEATURE.deai,
+      deaiRevise: featMap.deaiRevise ?? DEFAULT_PER_FEATURE.deaiRevise,
       storyReview: featMap.storyReview ?? DEFAULT_PER_FEATURE.storyReview,
       assistant: featMap.assistant ?? DEFAULT_PER_FEATURE.assistant
     },
@@ -359,8 +380,11 @@ export function settingsForClient(): Record<string, unknown> {
       planner: s.workflowEnabled?.planner !== false,
       chapterOutline: s.workflowEnabled?.chapterOutline !== false,
       writer: s.workflowEnabled?.writer !== false,
+      modify: s.workflowEnabled?.modify !== false,
       assistant: s.workflowEnabled?.assistant !== false,
       polisher: s.workflowEnabled?.polisher !== false,
+      deai: s.workflowEnabled?.deai !== false,
+      deaiRevise: s.workflowEnabled?.deaiRevise === undefined ? s.workflowEnabled?.deai !== false : s.workflowEnabled?.deaiRevise !== false,
       // 复核已并入「润色 / 文字与剧情复核」工作流，旧字段跟随 polisher 供旧页面兼容
       storyReview: s.workflowEnabled?.polisher !== false
     },

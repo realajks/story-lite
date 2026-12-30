@@ -37,14 +37,19 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     const ch = getChapter(id);
     if (!ch) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
     if (!isWorkflowEnabled("polisher")) return NextResponse.json({ error: "工作流「polisher」未启用（AI 设置 → 工作流编辑器开启）" }, { status: 400 });
-    const body = z.object({ instruction: z.string().optional().default(""), style: z.string().optional(), provider: z.string().optional() }).parse(await req.json());
+    const body = z.object({
+      instruction: z.string().optional().default(""),
+      style: z.string().optional(),
+      polishTemplate: z.string().optional(),
+      provider: z.string().optional()
+    }).parse(await req.json());
     const client = resolveClientFor("polisher", body.provider);
     const ready = client.ready();
     if (!ready.ok) return NextResponse.json({ error: ready.reason }, { status: 400 });
     clearPendingAI(id, "polish");
     const result = await withJob(
       { kind: "polish", storyId: ch.story_id, chapterId: ch.id, label: `润色 · 第 ${ch.chapter_no} 章《${ch.title || "未命名"}》`, workflow: "polisher", model: client.model },
-      (_update, signal) => polishChapter(client, id, body.instruction, body.style, signal)
+      (_update, signal) => polishChapter(client, id, body.instruction, body.style, signal, body.polishTemplate)
     );
     writePendingAI(id, "polish", result);
     return NextResponse.json(result);

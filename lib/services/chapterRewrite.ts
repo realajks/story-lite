@@ -1,4 +1,4 @@
-import { clearChapterContent } from "./content.js";
+import { assertChapterUnlocked, clearChapterContent } from "./content.js";
 import { removeChapterEvents } from "./characters.js";
 import { removeChapterStorylineEventsMany } from "./storylines.js";
 import { purgePendingForeshadowsOfChapter } from "./foreshadow.js";
@@ -13,6 +13,7 @@ import { clearAllPendingAI } from "./pendingAI.js";
 export function clearChapterForRewrite(chapterId: string): { cleared: boolean; chapter: ReturnType<typeof getChapter> } {
   const chapter = getChapter(chapterId);
   if (!chapter) throw new Error("章节不存在");
+  assertChapterUnlocked(chapterId);
   try { clearAllPendingAI(chapterId); } catch { /* 尽力而为 */ }
   const r = clearChapterContent(chapterId);
   try { removeChapterEvents(chapter.story_id, chapterId); } catch { /* 尽力而为 */ }

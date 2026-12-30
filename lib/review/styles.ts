@@ -121,16 +121,6 @@ export function createTemplate(name: string, baseName?: string): string {
   const src = baseName && baseName !== n ? path.join(templatesDir(), `${sanitizeName(baseName)}.md`) : null;
   const content = src && fs.existsSync(src) ? fs.readFileSync(src, "utf-8") : getTemplateContent(DEFAULT_STYLE);
   fs.writeFileSync(target, content, "utf-8");
-  ensurePolishTemplates();
-  const pname = polishNameForStyle(n);
-  const ptarget = path.join(polishTemplatesDir(), `${pname}.md`);
-  if (!fs.existsSync(ptarget)) {
-    const pbase = baseName && baseName !== n
-      ? path.join(polishTemplatesDir(), `${polishNameForStyle(baseName)}.md`)
-      : path.join(polishTemplatesDir(), `${DEFAULT_POLISH_STYLE}.md`);
-    const pcontent = fs.existsSync(pbase) ? fs.readFileSync(pbase, "utf-8") : getPolishTemplateContent(DEFAULT_POLISH_STYLE);
-    fs.writeFileSync(ptarget, pcontent, "utf-8");
-  }
   return n;
 }
 
@@ -140,9 +130,6 @@ export function deleteTemplate(name: string): void {
   if (n === DEFAULT_STYLE) throw new Error("默认写作要求是基础模板，不能删除");
   const f = path.join(templatesDir(), `${n}.md`);
   if (fs.existsSync(f)) fs.unlinkSync(f);
-  ensurePolishTemplates();
-  const pf = path.join(polishTemplatesDir(), `${polishNameForStyle(n)}.md`);
-  if (fs.existsSync(pf)) fs.unlinkSync(pf);
 }
 
 export function resetTemplate(name: string): string {
@@ -151,12 +138,6 @@ export function resetTemplate(name: string): string {
   const n = sanitizeName(name);
   const f = path.join(templatesDir(), `${n}.md`);
   fs.writeFileSync(f, seed, "utf-8");
-  const pname = polishNameForStyle(n);
-  const pseed = polishSeedContent(pname);
-  if (pseed) {
-    ensurePolishTemplates();
-    fs.writeFileSync(path.join(polishTemplatesDir(), `${pname}.md`), pseed, "utf-8");
-  }
   return seed;
 }
 
@@ -199,7 +180,7 @@ export function createPolishTemplate(name: string, baseName?: string): string {
   ensurePolishTemplates();
   const n = sanitizeName(name);
   const target = path.join(polishTemplatesDir(), `${n}.md`);
-  if (fs.existsSync(target)) return n;
+  if (fs.existsSync(target)) throw new Error(`润色模板「${n}」已存在`);
   const base = baseName ? path.join(polishTemplatesDir(), `${sanitizeName(baseName)}.md`) : null;
   const content = base && fs.existsSync(base)
     ? fs.readFileSync(base, "utf-8")
@@ -216,12 +197,31 @@ export function deletePolishTemplate(name: string): void {
   if (fs.existsSync(f)) fs.unlinkSync(f);
 }
 
-/** 润色用文风要求：按当前写作要求名称取对应润色要求；没有配对时回落默认 */
-export function readActivePolishRules(styleName?: string, maxChars = 12000): string {
+const POLISH_GENRE_HINTS = ["权谋", "情感", "女频", "喜剧", "武侠", "玄幻", "仙侠", "悬疑", "科幻", "历史"];
+
+/** 解析本次润色实际使用的润色要求模板名：显式指定优先，其次精确配对，再按题材关键词匹配，最后回落默认 */
+export function resolvePolishTemplateName(polishTemplate?: string, styleName?: string): string {
   ensurePolishTemplates();
-  const name = polishNameForStyle(styleName || DEFAULT_STYLE);
   const available = listPolishTemplates();
-  const picked = available.includes(name) ? name : DEFAULT_POLISH_STYLE;
+  if (polishTemplate && polishTemplate.trim()) {
+    const explicit = sanitizeName(polishTemplate.trim());
+    if (available.includes(explicit)) return explicit;
+  }
+  const rawStyle = sanitizeName(styleName || DEFAULT_STYLE);
+  const paired = polishNameForStyle(rawStyle);
+  if (available.includes(paired)) return paired;
+  for (const kw of POLISH_GENRE_HINTS) {
+    if (rawStyle.includes(kw)) {
+      const hit = available.find((n) => n !== DEFAULT_POLISH_STYLE && n.includes(kw));
+      if (hit) return hit;
+    }
+  }
+  return DEFAULT_POLISH_STYLE;
+}
+
+/** 润色用文风要求：支持显式指定润色模板；未指定时按当前写作要求名称取对应润色要求，没有配对回落默认 */
+export function readActivePolishRules(styleName?: string, maxChars = 12000, polishTemplate?: string): string {
+  const picked = resolvePolishTemplateName(polishTemplate, styleName);
   return getPolishTemplateContent(picked).slice(0, maxChars);
 }
 
@@ -255,6 +255,8 @@ export interface CompactWriterStyleResult {
   clipped: boolean;
   /** 写作要求里「## 分镜标签写作要求」的解析结果（不进入 text，按镜注入） */
   tagRules: Record<string, string>;
+  /** 写作要求里「## 重头戏写作要求」的解析结果（独立于标签，只对重头戏镜注入） */
+  highlightRule: string;
 }
 
 function typeWordsIn(text: string): string[] {
@@ -358,7 +360,17 @@ export function compactWriterStyle(text: string, hints: string[], maxChars = 300
   const rawText = String(text ?? "").replace(/\r\n?/g, "\n");
   const tagInfo = extractStyleTagRules(rawText);
   const src = tagInfo.cleanText.trim();
-  if (!src) return { text: "", sourceChars: 0, keptChars: 0, compacted: false, clipped: false, tagRules: tagInfo.rules };
+  if (!src) {
+    return {
+      text: "",
+      sourceChars: 0,
+      keptChars: 0,
+      compacted: false,
+      clipped: false,
+      tagRules: tagInfo.rules,
+      highlightRule: tagInfo.highlightRule
+    };
+  }
   const lines = src.split("\n");
   const hasH2 = lines.some((l) => /^##\s+/.test(l));
   let out = src;
@@ -398,7 +410,8 @@ export function compactWriterStyle(text: string, hints: string[], maxChars = 300
     keptChars: clippedText.length,
     compacted: clippedText !== src || clippedText.length < out.length,
     clipped: clippedText.length < out.length,
-    tagRules: tagInfo.rules
+    tagRules: tagInfo.rules,
+    highlightRule: tagInfo.highlightRule
   };
 }
 
@@ -406,7 +419,9 @@ export function compactWriterStyle(text: string, hints: string[], maxChars = 300
 export function readWriterStyleRules(
   styleName: string | undefined,
   hints: string[],
-  maxChars = 3500
+  // 成章注入的通用写作要求上限。2026-12-22 由 3500 提高到 5000：
+  // 权谋小说写作要求通用段已 3657 字，3500 会截掉末尾省略规则。
+  maxChars = 5000
 ): CompactWriterStyleResult {
   const full = readActiveRules(styleName, 200000);
   return compactWriterStyle(full, hints, maxChars);

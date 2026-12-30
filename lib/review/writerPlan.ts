@@ -82,6 +82,7 @@ export async function generateChapterDraftFromPlanStreamed(
         cast: ctx.cast,
         rules: ctx.style.text,
         tagRules: ctx.style.tagRules,
+        highlightRule: ctx.style.highlightRule,
         instruction: opts.instruction,
         skill: "writer"
       })

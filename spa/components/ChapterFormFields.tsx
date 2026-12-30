@@ -1,8 +1,10 @@
 import { useState } from "react";
 import type { Chapter } from "../types";
 import { chapterAnalyzeApi, type ChapterAnalyzeSuggestion } from "../api/client";
+import { LOCK_COLORS, LockGlyph } from "./ChapterLockIcon";
 
 export interface ChapterFormValues {
+  settingsLocked: boolean;
   title: string;
   attributes: string;
   summary: string;
@@ -23,6 +25,7 @@ export interface ChapterFormValues {
 
 export function chapterFormFrom(c?: Partial<Chapter>): ChapterFormValues {
   return {
+    settingsLocked: Boolean(c?.settings_locked),
     title: c?.title ?? "",
     attributes: (c?.attributes ?? []).join("、"),
     summary: c?.summary ?? "",
@@ -109,13 +112,16 @@ export default function ChapterFormFields({
   value,
   onChange,
   titleRequired = false,
-  chapterId
+  chapterId,
+  showSettingsLock = true
 }: {
   value: ChapterFormValues;
   onChange: (patch: Partial<ChapterFormValues>) => void;
   titleRequired?: boolean;
   /** 有 chapterId 时显示「🔎 AI 分析」按钮（用本章剧情概要推算各设定字段） */
   chapterId?: string;
+  /** 是否显示章设定锁勾选（章页已改用标题栏锁定按钮，卷页编辑仍保留） */
+  showSettingsLock?: boolean;
 }) {
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeErr, setAnalyzeErr] = useState("");
@@ -124,6 +130,10 @@ export default function ChapterFormFields({
 
   const runAnalyze = async () => {
     if (!chapterId) return;
+    if (value.settingsLocked) {
+      setAnalyzeErr("本章章设定已锁定：先解除锁定并保存，再做 AI 分析。");
+      return;
+    }
     if (!value.summary.trim()) {
       setAnalyzeErr("请先填写「本章剧情概要」，再点 AI 分析。");
       return;
@@ -148,6 +158,24 @@ export default function ChapterFormFields({
 
   return (
     <>
+      {chapterId && showSettingsLock && (
+        <div style={{ marginBottom: 12, padding: "8px 10px", border: "1px dashed var(--border)", borderRadius: 8 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
+            <input
+              type="checkbox"
+              style={{ width: "auto" }}
+              checked={value.settingsLocked}
+              onChange={(e) => onChange({ settingsLocked: e.target.checked })}
+            />
+            <LockGlyph color={LOCK_COLORS.settings} size={14} />
+            <span>章设定锁（黄锁）</span>
+          </label>
+          <div style={{ fontSize: 12, color: "var(--text-dim)", marginTop: 4, lineHeight: 1.6 }}>
+            锁定后：批量成章不改写章设定、不做章设定 AI 分析（分镜与正文照常生成）；重生成卷章目时保留本章；单章 AI 分析停用。
+            手动修改不受影响。<b>保存后生效</b>；要再用 AI 分析需先解锁并保存。
+          </div>
+        </div>
+      )}
       <label className="field">
         <span className="label">{titleRequired ? "章名（必填）" : "章名"}</span>
         <input className="ed-input" type="text" value={value.title} onChange={(e) => onChange({ title: e.target.value })} placeholder="如：风起云涌" />
@@ -167,13 +195,13 @@ export default function ChapterFormFields({
               type="button"
               className="btn sm primary"
               onClick={() => void runAnalyze()}
-              disabled={analyzing || !value.summary.trim()}
-              title={!value.summary.trim() ? "先填写本章剧情概要" : "AI 联系前后章、卷总纲、故事线、伏笔与人物，分析本章设定（会覆盖已有字段）"}
+              disabled={analyzing || !value.summary.trim() || value.settingsLocked}
+              title={value.settingsLocked ? "章设定已锁定：先解除锁定并保存，再做 AI 分析" : !value.summary.trim() ? "先填写本章剧情概要" : "AI 联系前后章、卷总纲、故事线、伏笔与人物，分析本章设定（会覆盖已有字段）"}
             >
               {analyzing ? "分析中…" : "🔎 AI 分析"}
             </button>
             <span style={{ fontSize: 12, color: "var(--text-faint)" }}>
-              {analyzing ? "正在联系前后章与卷总纲分析…" : "按本章剧情概要分析；结果直接填入下方字段（覆盖已有值），可再手动改"}
+              {analyzing ? "正在联系前后章与卷总纲分析…" : value.settingsLocked ? "章设定已锁定，AI 分析已停用" : "按本章剧情概要分析；结果直接填入下方字段（覆盖已有值），可再手动改"}
             </span>
           </div>
           {analyzeErr && <div className="notice error" style={{ marginTop: 6, fontSize: 12 }}>{analyzeErr}</div>}

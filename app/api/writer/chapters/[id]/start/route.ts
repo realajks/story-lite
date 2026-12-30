@@ -5,6 +5,7 @@ import { resolveClientFor, isWorkflowEnabled, isAiWritingEnabled } from "@/lib/s
 import { findConflict } from "@/lib/services/jobs";
 import { startChapterWriteRun } from "@/lib/services/chapterWriteRun";
 import { runWritingPreflight } from "@/lib/services/writingPreflight";
+import { CHAPTER_LOCKED_MESSAGE } from "@/lib/services/content";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -18,6 +19,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   try {
     const ch = getChapter(id);
     if (!ch) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
+    if (ch.locked) return NextResponse.json({ error: CHAPTER_LOCKED_MESSAGE }, { status: 409 });
     if (!isWorkflowEnabled("writer")) return NextResponse.json({ error: "工作流「writer」未启用（AI 设置 → 工作流编辑器开启）" }, { status: 400 });
     if (!isAiWritingEnabled()) return NextResponse.json({ error: "AI 成文未开启（设置页打开开关）" }, { status: 400 });
     const body = z.object({

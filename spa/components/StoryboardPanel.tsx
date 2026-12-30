@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { storyboardApi, storylineApi, foreshadowsApi } from "../api/client";
-import type { Chapter, Foreshadow, Story, Storyboard, StoryboardEndBeatType, StoryboardMethodConfig, StoryboardShot, Storyline } from "../types";
+import type { Chapter, Foreshadow, Story, Storyboard, StoryboardEndBeatType, StoryboardHighlightCriterion, StoryboardHighlightRole, StoryboardMethodConfig, StoryboardShot, Storyline } from "../types";
 import { useJobs, jobBusy, useJobEndRefresh } from "../hooks/useJobs";
 
 const DEFAULT_METHOD_CONFIG: StoryboardMethodConfig = {
@@ -13,6 +13,20 @@ const DEFAULT_METHOD_CONFIG: StoryboardMethodConfig = {
   budget_tolerance: 0.1
 };
 
+const HIGHLIGHT_CRITERIA: { id: StoryboardHighlightCriterion; label: string }[] = [
+  { id: "irreversible", label: "不可逆变化" },
+  { id: "inescapable", label: "逃不掉的现场" },
+  { id: "stakes", label: "筹码/代价" }
+];
+
+function highlightRoleLabel(role: StoryboardHighlightRole | ""): string {
+  return role === "main" ? "主重头戏" : role === "secondary" ? "副重头戏" : "";
+}
+
+function criterionLabel(id: string): string {
+  return HIGHLIGHT_CRITERIA.find((x) => x.id === id)?.label || id;
+}
+
 interface RevealForm {
   fact: string;
   readerKnows: boolean;
@@ -22,7 +36,6 @@ interface RevealForm {
 
 interface SupplementForm {
   text: string;
-  kind: "plot" | "texture";
   confirmed: boolean;
 }
 
@@ -31,14 +44,13 @@ interface ShotForm {
   where: string;
   time: string;
   transitionFromPrev: string;
-  props: string;
   castText: string;
   pov: string;
   conflictAction: string;
+  textureGoal: string;
   reveals: RevealForm[];
   valueFrom: string;
   valueTo: string;
-  endText: string;
   endType: StoryboardEndBeatType;
   wordBudget: string;
   forbidden: string;
@@ -48,6 +60,9 @@ interface ShotForm {
   foreshadowNote: string;
   resolves: string[];
   carriesToNext: boolean;
+  highlightRole: StoryboardHighlightRole;
+  highlightReason: string;
+  highlightCriteria: StoryboardHighlightCriterion[];
 }
 
 function splitList(s: string): string[] {
@@ -73,10 +88,10 @@ function shotToForm(s: StoryboardShot): ShotForm {
     where: s.where,
     time: s.time,
     transitionFromPrev: s.transition_from_prev || "",
-    props: s.props.join("、"),
     castText: s.cast.map((c) => (c.purpose ? `${c.name}｜${c.purpose}` : c.name)).join("\n"),
     pov: s.pov,
     conflictAction: s.conflict_action,
+    textureGoal: s.texture_goal || "",
     reveals: s.reveals.map((r) => ({
       fact: r.fact,
       readerKnows: r.reader_knows,
@@ -85,16 +100,18 @@ function shotToForm(s: StoryboardShot): ShotForm {
     })),
     valueFrom: s.value.from,
     valueTo: s.value.to,
-    endText: s.end_beat.text,
     endType: s.end_beat.type,
     wordBudget: s.word_budget ? String(s.word_budget) : "",
     forbidden: s.forbidden.join("\n"),
-    supplements: s.supplements.map((x) => ({ text: x.text, kind: x.kind, confirmed: x.confirmed })),
+    supplements: s.supplements.map((x) => ({ text: x.text, confirmed: x.confirmed })),
     lines: [...(s.lines || [])],
     foreshadowSetup: s.foreshadow?.setup || "",
     foreshadowNote: s.foreshadow?.note || "",
     resolves: [...(s.foreshadow?.resolves || [])],
-    carriesToNext: Boolean(s.carries_to_next)
+    carriesToNext: Boolean(s.carries_to_next),
+    highlightRole: s.highlight_role || "",
+    highlightReason: s.highlight_reason || "",
+    highlightCriteria: [...(s.highlight_criteria || [])]
   };
 }
 
@@ -105,10 +122,10 @@ function formToShot(f: ShotForm, base: StoryboardShot): StoryboardShot {
     where: f.where.trim(),
     time: f.time.trim(),
     transition_from_prev: f.transitionFromPrev.trim() || undefined,
-    props: splitList(f.props).slice(0, 2),
     cast: parseCast(f.castText).slice(0, 8),
     pov: f.pov.trim(),
     conflict_action: f.conflictAction.trim(),
+    texture_goal: f.textureGoal.trim(),
     reveals: f.reveals
       .filter((r) => r.fact.trim())
       .slice(0, 4)
@@ -119,20 +136,25 @@ function formToShot(f: ShotForm, base: StoryboardShot): StoryboardShot {
         misled_by: splitList(r.misledBy)
       })),
     value: { from: f.valueFrom.trim(), to: f.valueTo.trim() },
-    end_beat: { ...base.end_beat, text: f.endText.trim(), type: f.endType },
+    end_beat: { ...base.end_beat, type: f.endType },
     word_budget: Math.max(0, Math.round(Number(f.wordBudget) || 0)),
     forbidden: splitLines(f.forbidden).slice(0, 4),
     supplements: f.supplements
       .filter((x) => x.text.trim())
       .slice(0, 6)
-      .map((x) => ({ text: x.text.trim(), kind: x.kind, confirmed: x.confirmed })),
+      .map((x) => ({ text: x.text.trim(), kind: "plot" as const, confirmed: x.confirmed })),
     lines: [...f.lines],
     foreshadow: {
       setup: f.foreshadowSetup.trim(),
       note: f.foreshadowNote.trim(),
       resolves: [...f.resolves]
     },
-    carries_to_next: f.carriesToNext
+    carries_to_next: f.carriesToNext,
+    highlight_role: f.highlightRole,
+    highlight_reason: f.highlightRole ? f.highlightReason.trim() : "",
+    highlight_criteria: f.highlightRole
+      ? f.highlightCriteria.filter((c) => HIGHLIGHT_CRITERIA.some((x) => x.id === c))
+      : []
   };
 }
 
@@ -144,24 +166,83 @@ function blankShot(targetWords: number, count: number, id: string, defaultTag = 
     where: "",
     time: "",
     transition_from_prev: "",
-    props: [],
     cast: [],
     pov: "",
     conflict_action: "",
+    texture_goal: "",
     reveals: [],
     value: { from: "", to: "" },
-    end_beat: { text: "", type: defaultTag, is_chapter_hook: false },
+    end_beat: { type: defaultTag, is_chapter_hook: false },
     word_budget: Math.max(350, Math.round(targetWords / Math.max(1, count + 1))),
     forbidden: [],
     supplements: [],
     lines: [],
     foreshadow: { setup: "", note: "", resolves: [] },
-    carries_to_next: false
+    carries_to_next: false,
+    highlight_role: "",
+    highlight_reason: "",
+    highlight_criteria: []
   };
 }
 
 /**
- * 章节分镜细纲（微观剧情分镜）：
+ * 修改某一镜的重头戏角色时，自动处理与既有主/副重头戏的冲突。
+ * 规则：保留编辑镜的新角色；旧主降副/降普通；新主顶掉旧主；新副顶掉旧副。
+ * 若编辑的是唯一主且改成非主、又没有可递补的副，则拒绝，避免出现“没有主”。
+ */
+function resolveHighlightRoles(
+  before: StoryboardShot[],
+  next: StoryboardShot[],
+  editedIndex: number,
+  newRole: StoryboardHighlightRole
+): StoryboardShot[] {
+  const roles = before.map((s) => s.highlight_role || "");
+  if (editedIndex >= roles.length) roles.push("");
+  const oldRole = roles[editedIndex] || "";
+  roles[editedIndex] = newRole;
+
+  if (oldRole === "main" && newRole !== "main") {
+    const replacement = roles.findIndex((r, i) => i !== editedIndex && r === "secondary");
+    if (replacement < 0) {
+      throw new Error("每章必须有且只能有 1 个主重头戏；请先把另一镜设为主重头戏，再调整这个。");
+    }
+    roles[replacement] = "main";
+  }
+
+  if (newRole === "main") {
+    const otherMains = roles
+      .map((r, i) => (i !== editedIndex && r === "main" ? i : -1))
+      .filter((i) => i >= 0);
+    for (const i of otherMains) {
+      const hasOtherSecondary = roles.some((r, j) => j !== editedIndex && r === "secondary");
+      roles[i] = hasOtherSecondary ? "" : "secondary";
+    }
+  } else if (newRole === "secondary") {
+    roles.forEach((r, i) => {
+      if (i !== editedIndex && r === "secondary") roles[i] = "";
+    });
+  }
+
+  const mainCount = roles.filter((r) => r === "main").length;
+  if (mainCount !== 1) {
+    throw new Error(`每章必须有且只能有 1 个主重头戏（当前 ${mainCount} 个）。`);
+  }
+
+  return next.map((s, i) => {
+    const role = roles[i] || "";
+    const old = before[i]?.highlight_role || "";
+    const changed = old !== role;
+    return {
+      ...s,
+      highlight_role: role,
+      highlight_reason: changed && role === "" ? "" : s.highlight_reason,
+      highlight_criteria: changed && role === "" ? [] : s.highlight_criteria
+    };
+  });
+}
+
+/**
+ * 章节分镜细纲（事件分镜）：
  * 一章 = 章级框架 + 方法头定义数量的分镜；每个分镜写死场景/人物/冲突动作/信息揭露/价值变化/落点/预算/禁写。
  * 有分镜时，旧版剧情点/规格不参与成章、写前检查和复核；无分镜章节仍保留旧版兼容回退。
  */
@@ -184,24 +265,24 @@ export default function StoryboardPanel({
   const [methodSel, setMethodSel] = useState(story.storyboard_method || "");
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [reanalyzing, setReanalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ kind: "success" | "warn" | "error" | "info"; text: string } | null>(null);
   const [intent, setIntent] = useState("");
   const [editing, setEditing] = useState<{ index: number | null; form: ShotForm } | null>(null);
   const [editErr, setEditErr] = useState("");
-  const [frameEdit, setFrameEdit] = useState<{ povPlan: string; fromPrev: string; toNext: boolean; note: string; notes: string } | null>(null);
+  const [frameEdit, setFrameEdit] = useState<{ povPlan: string; fromPrev: string; toNext: boolean; note: string } | null>(null);
   const [storylines, setStorylines] = useState<Storyline[]>([]);
   const [allForeshadows, setAllForeshadows] = useState<Foreshadow[]>([]);
   const jobs = useJobs();
   const busyJob = jobBusy(jobs, { storyId: story.id, chapterId, kind: "storyboard" });
   const storyboardJobRunning = jobs.some((j) => j.kind === "storyboard" && j.storyId === story.id && j.chapterId === chapterId);
-  const busy = generating || saving || busyJob;
+  const busy = generating || reanalyzing || saving || busyJob;
   const openForeshadows = allForeshadows.filter((f) => !f.closed && !f.shelved);
   const storylineName = (id: string) => storylines.find((s) => s.id === id)?.name || id;
   const methodConfig = methodConfigs[methodSel] || methodConfigs[sb?.method || ""] || methodConfigs[story.storyboard_method || ""] || DEFAULT_METHOD_CONFIG;
   const tagOptions = [...new Set([...(methodConfig.tags || []), ...(sb?.shots.map((s) => s.end_beat.type) || [])])];
   const strongTags = new Set(methodConfig.strong_tags || []);
-
   const load = async () => {
     setLoading(true);
     try {
@@ -220,7 +301,7 @@ export default function StoryboardPanel({
     }
   };
 
-  useJobEndRefresh(storyboardJobRunning && !generating, load);
+  useJobEndRefresh(storyboardJobRunning && !generating && !reanalyzing, load);
 
   useEffect(() => {
     setSb(null);
@@ -278,8 +359,31 @@ export default function StoryboardPanel({
     }
   };
 
+  const runReanalysis = async () => {
+    if (!sb || busy) return;
+    setReanalyzing(true);
+    setMsg({ kind: "info", text: "正在按当前主/副重头戏重新校准全章分镜……" });
+    try {
+      const r = await storyboardApi.reanalyze(chapterId);
+      setSb(r.storyboard);
+      onStoryboardChange?.(true);
+      setWarnings(r.warnings || []);
+      setTargetWords(r.storyboard.target_words || targetWords);
+      setMsg({
+        kind: (r.warnings?.length ?? 0) > 0 ? "warn" : "success",
+        text: (r.warnings?.length ?? 0) > 0
+          ? `全章校准完成，有 ${r.warnings?.length} 条提示：${(r.warnings || []).slice(0, 4).join("；")}`
+          : "全章校准完成。分镜已按新的主/副重头戏重排；请检查后确认。"
+      });
+    } catch (e) {
+      setMsg({ kind: "error", text: `全章校准失败：${(e as Error).message}` });
+    } finally {
+      setReanalyzing(false);
+    }
+  };
+
   const persist = async (next: Storyboard, status: "draft" | "confirmed" = "draft"): Promise<Storyboard | null> => {
-    if (saving || generating) return null;
+    if (saving || generating || reanalyzing) return null;
     setSaving(true);
     setMsg(null);
     try {
@@ -323,9 +427,8 @@ export default function StoryboardPanel({
     if (!f.where.trim()) { setEditErr("请填写场景地点"); return; }
     if (!f.time.trim()) { setEditErr("请填写时间/衔接"); return; }
     if (!f.pov.trim()) { setEditErr("请填写本镜视角人物"); return; }
-    if (!f.conflictAction.trim()) { setEditErr("请填写核心冲突动作"); return; }
+    if (!f.conflictAction.trim()) { setEditErr("请填写事件链"); return; }
     if (!f.valueFrom.trim() || !f.valueTo.trim()) { setEditErr("请填写本镜入场与离场状态"); return; }
-    if (!f.endText.trim()) { setEditErr("请填写本镜落点句"); return; }
     if (!f.castText.trim()) { setEditErr("请填写出场人物（每行一个：姓名｜为何在场）"); return; }
     const budget = Number(f.wordBudget);
     if (!Number.isFinite(budget) || budget <= 0) { setEditErr("请填写有效的字数预算"); return; }
@@ -337,10 +440,21 @@ export default function StoryboardPanel({
     const nextShots = editing.index == null
       ? [...sb.shots, shot]
       : sb.shots.map((s, i) => (i === editing.index ? shot : s));
-    const saved = await persist({ ...sb, shots: nextShots }, "draft");
+    const editedIndex = editing.index == null ? nextShots.length - 1 : editing.index;
+    let resolvedShots: StoryboardShot[];
+    try {
+      resolvedShots = resolveHighlightRoles(sb.shots, nextShots, editedIndex, f.highlightRole);
+    } catch (e) {
+      setEditErr((e as Error).message);
+      return;
+    }
+    const beforeRoles = sb.shots.map((s) => s.highlight_role || "");
+    const roleChanged = resolvedShots.some((s, i) => (beforeRoles[i] ?? "") !== s.highlight_role);
+    const saved = await persist({ ...sb, shots: resolvedShots }, "draft");
     if (saved) {
       setEditing(null);
       setMsg({ kind: "success", text: `分镜「${shot.title}」已保存。` });
+      if (roleChanged) await runReanalysis();
     }
   };
 
@@ -379,8 +493,7 @@ export default function StoryboardPanel({
           ...(frameEdit.fromPrev.trim() ? { from_prev: frameEdit.fromPrev.trim() } : {}),
           to_next: frameEdit.toNext,
           ...(frameEdit.note.trim() ? { note: frameEdit.note.trim() } : {})
-        },
-        ...(frameEdit.notes.trim() ? { notes: frameEdit.notes.trim() } : {})
+        }
       }
     }, "draft");
     if (saved) {
@@ -395,8 +508,7 @@ export default function StoryboardPanel({
       povPlan: sb.frame.pov_plan || "",
       fromPrev: sb.frame.cross_chapter?.from_prev || "",
       toNext: Boolean(sb.frame.cross_chapter?.to_next),
-      note: sb.frame.cross_chapter?.note || "",
-      notes: sb.frame.notes || ""
+      note: sb.frame.cross_chapter?.note || ""
     });
   };
 
@@ -421,7 +533,18 @@ export default function StoryboardPanel({
               {sb.status === "confirmed" ? "已确认" : "草稿"}
             </span>
           )}
+          {sb && (
+            <span className="badge faint" title="每章必须有 1 个主重头戏；副重头戏可选 1 个">
+              ★ 主 {sb.shots.filter((s) => s.highlight_role === "main").length}/1 · 副 {sb.shots.filter((s) => s.highlight_role === "secondary").length}/1
+            </span>
+          )}
           <span style={{ flex: 1 }} />
+          {sb && (
+            <button className="btn sm" onClick={() => void runReanalysis()} disabled={busy || !sb.shots.some((s) => s.highlight_role === "main")}
+              title="按当前主/副重头戏重新校准全章分镜（保留镜头数/顺序与锁定角色，重排全部字段；旧稿自动留档）">
+              {reanalyzing ? "校准中…" : "🧠 全章校准"}
+            </button>
+          )}
           {sb && (
             <button className="btn sm" onClick={openFrameEdit} disabled={busy}>✏️ 框架</button>
           )}
@@ -433,6 +556,7 @@ export default function StoryboardPanel({
         <div className="card-sub">
           按所选「分镜细纲方法论」把本章剧情概要拆成 <b>{methodConfig.shots_min}–{methodConfig.shots_max} 个分镜</b>：每镜写死场景/人物/冲突动作/信息揭露/价值变化/落点/字数预算/禁写。
           每个分镜可编辑、增删、换序；<b>成章已接入分镜细纲</b>（分镜优先，旧版剧情点/章纲兼容；写前会先做规则检查）。
+          <b> 修改主/副重头戏并保存后，会自动按新的重头戏位置做全章校准</b>（保留镜头数、顺序和锁定角色，重排其余字段；旧稿自动留档）。
         </div>
         {(chapter?.reader_emotion || chapter?.emotion_level || chapter?.emotion_arc) && (
           <div className="card-sub" style={{ marginTop: 0 }}>
@@ -463,7 +587,8 @@ export default function StoryboardPanel({
         </div>
         <div className="card-sub" style={{ marginTop: 0, fontSize: 12 }}>
           当前标签：{tagOptions.length ? tagOptions.join("、") : "（未定义）"}；强标签（最后一镜）：{strongTags.size ? [...strongTags].join("、") : "（不强制）"}。
-          写作要求里可在「## 分镜标签写作要求」按 `### 标签名` 配置每个标签的写法。
+          重头戏：每章必须有 1 个主，副重头戏可选 1 个；主/副预算标准分别为目标字数的 40%/25% 以上，主+副不超过 70%，普通分镜每镜至少 350 字。
+          写作要求里可在「## 分镜标签写作要求」（或带序号的「## 四、分镜写作要求：」）按 `### 标签名` 配置每个标签的写法；另可用「## 重头戏写作要求」配置重头戏镜头的额外写法（独立于 11 个标签，与该镜标签写法叠加）。
         </div>
 
         {stale && (
@@ -477,7 +602,7 @@ export default function StoryboardPanel({
           <div className="empty"><span className="spinner" />加载中…</div>
         ) : !sb ? (
           <div className="empty" style={{ padding: "24px 0" }}>
-            本章还没有分镜细纲。点上方「⚡ 生成分镜细纲」：按本章剧情概要与所选方法论拆成 {methodConfig.shots_min}–{methodConfig.shots_max} 个微观剧情分镜。
+            本章还没有分镜细纲。点上方「⚡ 生成分镜细纲」：按本章剧情概要与所选方法论拆成 {methodConfig.shots_min}–{methodConfig.shots_max} 个事件分镜。
           </div>
         ) : (
           <div>
@@ -512,9 +637,8 @@ export default function StoryboardPanel({
                   {sb.frame.cross_chapter.note || ""}
                 </div>
               )}
-              {sb.frame.notes && <div><b>📝 备注：</b>{sb.frame.notes}</div>}
               <div><b>📈 价值弧：</b>{valueArc || "（无）"}</div>
-              <div><b>🪝 落点序列：</b>{hookArc || "（无）"}</div>
+              <div><b>🪝 标签序列：</b>{hookArc || "（无）"}</div>
             </div>
 
             <details style={{ marginTop: 8, marginBottom: 8 }}>
@@ -543,25 +667,32 @@ export default function StoryboardPanel({
                     <div className="meta">
                       <b>{s.title}</b>
                       <span className="tag function" title="本镜落点类型">{s.end_beat.type}</span>
+                      {s.highlight_role === "main" && <span className="tag highlight" title="本章主重头戏（独立于 11 个标签，不是落点标签）">★ 主重头戏</span>}
+                      {s.highlight_role === "secondary" && <span className="tag highlight secondary" title="本章副重头戏（主重头戏的导火索/连锁反应）">★ 副重头戏</span>}
                       {s.end_beat.is_chapter_hook && <span className="tag mode" title="本章章末断章">章末钩子</span>}
                       {s.carries_to_next && <span className="tag cross" title="跨到下一章">跨章</span>}
                       <span className="tag carry" title="视角人物">👁 {s.pov || "—"}</span>
                       <span>📍 {s.where || "—"}{s.time ? ` · ${s.time}` : ""}</span>
                       <span>≈ {s.word_budget} 字</span>
-                      {s.supplements.some((x) => x.kind === "plot" && !x.confirmed) && (
+                      {s.supplements.some((x) => !x.confirmed) && (
                         <span className="tag mode" title="有剧情走向类补丁待确认">补待确认</span>
                       )}
                     </div>
-                    <div className="summary">{s.conflict_action || "（未填核心冲突动作）"}</div>
+                    <div className="summary">{s.conflict_action || "（未填事件链）"}</div>
+                    {s.texture_goal && (
+                      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4 }}>
+                        🎨 质感目标：{s.texture_goal}
+                      </div>
+                    )}
+                    {s.highlight_role && (
+                      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4 }}>
+                        ★ {highlightRoleLabel(s.highlight_role)}理由 / 写透点：{s.highlight_reason || "（未填）"}
+                        {s.highlight_criteria?.length ? ` 〔${s.highlight_criteria.map(criterionLabel).join("、")}〕` : ""}
+                      </div>
+                    )}
                     {s.cast.length > 0 && (
                       <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, color: "var(--text-dim)" }}>
                         🧑 {s.cast.map((c) => `${c.name}${c.purpose ? `（${c.purpose}）` : ""}`).join("、")}
-                      </div>
-                    )}
-                    {(s.where || s.props.length > 0) && (
-                      <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, color: "var(--text-dim)" }}>
-                        {s.where ? <span>📍 {s.where}{s.time ? ` · ${s.time}` : ""}</span> : null}
-                        {s.props.length > 0 ? <span>　🧰 {s.props.join("、")}</span> : null}
                       </div>
                     )}
                     {s.transition_from_prev?.trim() && (
@@ -587,9 +718,6 @@ export default function StoryboardPanel({
                       📈 {s.value.from || "?"} → {s.value.to || "?"}
                       <span style={{ marginLeft: 12 }}>🧵 {s.lines.length ? s.lines.map(storylineName).join("、") : "—"}</span>
                     </div>
-                    <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4 }}>
-                      🪝 落点：{s.end_beat.text || "（未填）"}
-                    </div>
                     {s.forbidden.length > 0 && (
                       <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, color: "var(--text-dim)" }}>
                         🚫 禁写：{s.forbidden.join("；")}
@@ -605,8 +733,8 @@ export default function StoryboardPanel({
                       <div style={{ fontSize: 12, lineHeight: 1.6, marginTop: 4, color: "var(--text-dim)" }}>
                         {s.supplements.map((x, si) => (
                           <div key={si}>
-                            🩹【补·{x.kind === "plot" ? "剧情" : "质感"}】{x.text}
-                            {x.kind === "plot" ? (x.confirmed ? "（已确认）" : "（待确认）") : ""}
+                            🧩【补·剧情】{x.text}
+                            {x.confirmed ? "（已确认）" : "（待确认）"}
                           </div>
                         ))}
                       </div>
@@ -663,6 +791,45 @@ export default function StoryboardPanel({
                   </select>
                 </label>
               </div>
+              <label className="field">
+                <span className="label">本章重头戏角色（每章必须有 1 个主；副重头戏可选 1 个；变更保存后自动全章校准）</span>
+                <select className="ed-input" value={editing.form.highlightRole}
+                  onChange={(e) => setEditing({ ...editing, form: { ...editing.form, highlightRole: e.target.value as StoryboardHighlightRole } })}>
+                  <option value="">不是重头戏</option>
+                  <option value="main">主重头戏（旧主会自动降为副/普通）</option>
+                  <option value="secondary">副重头戏（旧副会自动降为普通）</option>
+                </select>
+              </label>
+              {editing.form.highlightRole && (
+                <>
+                  <label className="field">
+                    <span className="label">重头戏理由 / 本镜必须写透的点（建议填写）</span>
+                    <input className="ed-input" value={editing.form.highlightReason}
+                      onChange={(e) => setEditing({ ...editing, form: { ...editing.form, highlightReason: e.target.value } })}
+                      placeholder="例：主角当众失去最后退路，本镜要写透这次选择" />
+                  </label>
+                  <div className="field">
+                    <span className="label">命中的重头戏标准（只勾实际命中的）</span>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 4 }}>
+                      {HIGHLIGHT_CRITERIA.map((c) => (
+                        <label key={c.id} style={{ display: "inline-flex", gap: 5, alignItems: "center", fontSize: 13, cursor: "pointer" }}>
+                          <input type="checkbox" style={{ width: "auto" }} checked={editing.form.highlightCriteria.includes(c.id)}
+                            onChange={(e) => setEditing({
+                              ...editing,
+                              form: {
+                                ...editing.form,
+                                highlightCriteria: e.target.checked
+                                  ? [...editing.form.highlightCriteria, c.id]
+                                  : editing.form.highlightCriteria.filter((x) => x !== c.id)
+                              }
+                            })} />
+                          {c.label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
               <div className="row">
                 <label className="field">
                   <span className="label">场景地点 where</span>
@@ -693,7 +860,7 @@ export default function StoryboardPanel({
                   placeholder={"刘据｜替父亲挡下镜头\n卫子夫｜在场观察"} />
               </label>
               <label className="field">
-                <span className="label">核心冲突动作（用 → 连接可视动作；不要写内心挣扎/陷入沉思）</span>
+                <span className="label">事件链（谁/为什么 → 做了什么 → 谁或局面如何反应；允许链式；不写具体动作、表情、语气、台词）</span>
                 <textarea className="ed-input" rows={3} value={editing.form.conflictAction}
                   onChange={(e) => setEditing({ ...editing, form: { ...editing.form, conflictAction: e.target.value } })} />
               </label>
@@ -710,14 +877,9 @@ export default function StoryboardPanel({
                 </label>
               </div>
               <label className="field">
-                <span className="label">本镜落点句（≤40字；龙套/过场可先写，但必须有停点）</span>
-                <input className="ed-input" value={editing.form.endText}
-                  onChange={(e) => setEditing({ ...editing, form: { ...editing.form, endText: e.target.value } })} />
-              </label>
-              <label className="field">
-                <span className="label">关键物件/声音 props（顿号分隔，0–2 个）</span>
-                <input className="ed-input" value={editing.form.props}
-                  onChange={(e) => setEditing({ ...editing, form: { ...editing.form, props: e.target.value } })} />
+                <span className="label">质感目标（只写要什么效果/潜台词；不写具体动作、表情、语气或台词）</span>
+                <textarea className="ed-input" rows={2} value={editing.form.textureGoal}
+                  onChange={(e) => setEditing({ ...editing, form: { ...editing.form, textureGoal: e.target.value } })} />
               </label>
               <label className="field">
                 <span className="label">禁写（每行一条，0–3 条；本镜不得提前/写出的内容）</span>
@@ -753,19 +915,14 @@ export default function StoryboardPanel({
 
               <div className="field">
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                  <span className="label" style={{ margin: 0 }}>补充细节【补】（剧情类需确认；质感类可自动）</span>
-                  <button type="button" className="btn sm" onClick={() => setEditing({ ...editing, form: { ...editing.form, supplements: [...editing.form.supplements, { text: "", kind: "texture", confirmed: false }] } })}>＋ 添加</button>
+                  <span className="label" style={{ margin: 0 }}>剧情补充（只写新增且会影响后文的事实；需确认）</span>
+                  <button type="button" className="btn sm" onClick={() => setEditing({ ...editing, form: { ...editing.form, supplements: [...editing.form.supplements, { text: "", confirmed: false }] } })}>＋ 添加</button>
                 </div>
                 {editing.form.supplements.map((x, si) => (
                   <div key={si} style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginBottom: 6 }}>
-                    <input className="ed-input" style={{ flex: "1 1 260px", minWidth: 180, padding: "4px 8px", fontSize: 12 }} placeholder="补的细节"
+                    <input className="ed-input" style={{ flex: "1 1 260px", minWidth: 180, padding: "4px 8px", fontSize: 12 }} placeholder="新增且会影响后文的剧情事实"
                       value={x.text}
                       onChange={(e) => setEditing({ ...editing, form: { ...editing.form, supplements: editing.form.supplements.map((v, j) => j === si ? { ...v, text: e.target.value } : v) } })} />
-                    <select className="ed-input" style={{ width: 90, padding: "4px 6px", fontSize: 12 }} value={x.kind}
-                      onChange={(e) => setEditing({ ...editing, form: { ...editing.form, supplements: editing.form.supplements.map((v, j) => j === si ? { ...v, kind: e.target.value as "plot" | "texture" } : v) } })}>
-                      <option value="texture">质感</option>
-                      <option value="plot">剧情</option>
-                    </select>
                     <label style={{ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 12 }}>
                       <input type="checkbox" style={{ width: "auto" }} checked={x.confirmed}
                         onChange={(e) => setEditing({ ...editing, form: { ...editing.form, supplements: editing.form.supplements.map((v, j) => j === si ? { ...v, confirmed: e.target.checked } : v) } })} />
@@ -860,11 +1017,6 @@ export default function StoryboardPanel({
                 <input type="checkbox" style={{ width: "auto" }} checked={frameEdit.toNext}
                   onChange={(e) => setFrameEdit({ ...frameEdit, toNext: e.target.checked })} />
                 本章有内容跨到下一章
-              </label>
-              <label className="field">
-                <span className="label">章级备注</span>
-                <textarea className="ed-input" rows={2} value={frameEdit.notes}
-                  onChange={(e) => setFrameEdit({ ...frameEdit, notes: e.target.value })} />
               </label>
             </div>
             <div className="pp-edit-foot" style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>

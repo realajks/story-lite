@@ -33,6 +33,8 @@ export interface WriterPlanInput {
   rules: string;
   /** 写作要求里「分镜标签写作要求」的 tag -> 写法 */
   tagRules?: Record<string, string>;
+  /** 写作要求里「重头戏写作要求」的写法（独立于标签，只对 highlight 镜生效） */
+  highlightRule?: string;
   instruction?: string;
 }
 
@@ -41,7 +43,27 @@ function section(title: string, body?: string): string {
   return text ? `【${title}】\n${text}` : "";
 }
 
-function storyboardBriefSection(sb: Storyboard, tagRules?: Record<string, string>): string {
+/** 有分镜时不再整段喂入全知总结版 summary，仅提取其中长度 >=4 字的中文弯引号直接台词。 */
+function extractSummaryQuotedLines(summary: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const re = /“([^”]{4,})”/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(summary ?? "")) !== null) {
+    const line = `“${m[1].trim()}”`;
+    if (!seen.has(line)) {
+      seen.add(line);
+      out.push(line);
+    }
+  }
+  return out;
+}
+
+function storyboardBriefSection(
+  sb: Storyboard,
+  tagRules?: Record<string, string>,
+  highlightRule?: string
+): string {
   const lines: string[] = [`分镜状态：${sb.status === "confirmed" ? "已确认" : "草稿"}`];
   if (sb.frame.pov_plan) lines.push(`全章 POV 方案：${sb.frame.pov_plan}`);
   if (sb.frame.storylines_progress?.length) {
@@ -56,31 +78,46 @@ function storyboardBriefSection(sb: Storyboard, tagRules?: Record<string, string
     ].filter(Boolean);
     lines.push(`跨章：${parts.join("；")}`);
   }
-  if (sb.frame.notes) lines.push(`章级备注：${sb.frame.notes}`);
-  lines.push("分镜（正文按这些场景组织；信息揭露、价值变化、落点与字数预算按镜下执行）：");
+  const main = sb.shots.find((s) => s.highlight_role === "main");
+  const secondary = sb.shots.find((s) => s.highlight_role === "secondary");
+  if (main) lines.push(`本章主重头戏：镜${main.seq}《${main.title}》`);
+  if (secondary) lines.push(`本章副重头戏：镜${secondary.seq}《${secondary.title}》`);
+  if (main || secondary) {
+    const hr = (highlightRule ?? "").trim();
+    if (hr) {
+      lines.push(`重头戏写法要求（对上述主/副重头戏生效，与该镜标签写法叠加）：${hr.replace(/\n+/g, " ")}`);
+    }
+    lines.push("主重头戏承担本章最核心的展开；副重头戏是它的直接导火索或连锁反应，篇幅与力度不要超过主重头戏。");
+  }
+  lines.push("分镜的使用方式：下面只规定台面事件、客观信息与水面下基调，是导演指导，不是正文草稿。不要照抄其中的措辞、分析或总结句；凡标为「水面下」的意图、价值变化与质感目标，严禁直接翻译成正文旁白解释或让角色亲口说破，必须通过客观行动、沉默与克制短对白让读者自己悟出来。");
+  lines.push("分镜（按这些场景组织；只演台面事件与客观信息，水面下潜台词严禁说破）：");
   for (const s of sb.shots) {
     const whereTime = [s.where, s.time].filter(Boolean).join(" · ");
     lines.push(`镜${s.seq}《${s.title}》${whereTime ? `｜${whereTime}` : ""}${s.word_budget > 0 ? `｜预算约 ${s.word_budget} 字` : ""}`);
+    if (s.highlight_role) {
+      const label = s.highlight_role === "main" ? "主重头戏" : "副重头戏";
+      lines.push(`  ★ ${label}${s.highlight_reason ? `（理由/写透点：${s.highlight_reason}）` : ""}`);
+    }
     lines.push(`  视角：${s.pov || "未定"}；在场：${s.cast.map((c) => `${c.name}${c.purpose ? `（${c.purpose}）` : ""}`).join("、") || "—"}`);
-    if (s.conflict_action) lines.push(`  冲突动作：${s.conflict_action}`);
+    if (s.conflict_action) lines.push(`  事件链：${s.conflict_action}`);
     if (s.reveals.length) {
       lines.push(`  信息揭露：${s.reveals.map((r) => `${r.fact}（${r.reader_knows ? "读者知" : "读者未知"}${r.known_by.length ? `；角色知：${r.known_by.join("、")}` : ""}${r.misled_by.length ? `；误信：${r.misled_by.join("、")}` : ""}）`).join("；")}`);
     }
-    if (s.value.from || s.value.to) lines.push(`  价值变化：${s.value.from} → ${s.value.to}`);
-    if (s.end_beat.text) lines.push(`  落点：${s.end_beat.text}（${s.end_beat.type}${s.end_beat.is_chapter_hook ? "；章末钩子" : ""}）`);
+    if (s.value.from || s.value.to) lines.push(`  价值变化（水面下走向参考，严禁写成旁白总结或角色自白）：${s.value.from} → ${s.value.to}`);
+    lines.push(`  落点类型：${s.end_beat.type}${s.end_beat.is_chapter_hook ? "；章末钩子" : ""}`);
     const tagRule = tagRules?.[s.end_beat.type];
     if (tagRule) lines.push(`  标签写法要求（${s.end_beat.type}）：${tagRule.replace(/\n+/g, " ")}`);
     if (s.transition_from_prev) lines.push(`  承接上一镜：${s.transition_from_prev}`);
     if (s.forbidden.length) lines.push(`  禁写：${s.forbidden.join("；")}`);
-    if (s.props.length) lines.push(`  物件/声音：${s.props.join("、")}`);
-    if (s.supplements.length) lines.push(`  补充细节：${s.supplements.map((x) => `[${x.kind === "plot" ? "剧情补" : "质感补"}]${x.text}${x.confirmed ? "" : "（待确认）"}`).join("；")}`);
+    if (s.texture_goal) lines.push(`  水面下潜台词与质感（仅控冷暖语气，严禁在正文说破或写成旁白解释）：${s.texture_goal}`);
+    if (s.supplements.length) lines.push(`  剧情补充（待确认的会影响后文；不是成品文字）：${s.supplements.map((x) => `${x.text}${x.confirmed ? "" : "（待确认）"}`).join("；")}`);
     if (s.lines.length) lines.push(`  故事线：${s.lines.join("、")}`);
     if (s.foreshadow?.setup || s.foreshadow?.note || s.foreshadow?.resolves?.length) {
       lines.push(`  伏笔：${[s.foreshadow.setup ? `埋设「${s.foreshadow.setup}」` : "", s.foreshadow.note || "", s.foreshadow.resolves?.length ? `回收 ${s.foreshadow.resolves.join("、")}` : ""].filter(Boolean).join("；")}`);
     }
     if (s.carries_to_next) lines.push("  标记：动作/悬念延续到下一章");
   }
-  return section("分镜细纲（按镜组织场景、冲突动作、信息揭露、价值变化与落点；正文按镜下执行）", lines.join("\n"));
+  return section("分镜细纲（事件与意图；不是正文草稿）", lines.join("\n"));
 }
 
 export function writerPlanPrompt(input: WriterPlanInput): string {
@@ -152,10 +189,29 @@ export function writerPlanPrompt(input: WriterPlanInput): string {
     if (brief.expansion) briefLines.push(`展开重点：${brief.expansion}`);
   }
   const briefSection = input.storyboard
-    ? storyboardBriefSection(input.storyboard, input.tagRules)
+    ? storyboardBriefSection(input.storyboard, input.tagRules, input.highlightRule)
     : section("分镜细纲（场景组织与情绪落点；与下方事件表配合执行）", briefLines.join("\n"));
 
-  const planLines: string[] = [section(input.storyboard ? "本章概要" : "本章章纲", p.summary)];
+  const summaryQuotes = input.storyboard ? extractSummaryQuotedLines(p.summary) : [];
+  const planLines: string[] = input.storyboard
+    ? [
+        ...(summaryQuotes.length
+          ? [section("本章关键原话（来自章节概要，须逐字保留）", summaryQuotes.join("\n"))]
+          : []),
+        section("本章关键文本与输入边界（必须遵守）", [
+          "专名、方案名与上列关键原话（若有）必须逐字保留原词，不得改写或替换。",
+          "本章已有分镜细纲：只按分镜的台面事件与客观信息推进正文；严禁照抄分镜里的总结句，严禁把标为「水面下」的潜台词、价值变化或质感目标直接写成旁白解释或让角色替作者总结局势。",
+          "事件顺序、信息知情边界与最终结果不得改变。"
+        ].join("\n"))
+      ]
+    : [
+        section("本章章纲", p.summary),
+        section("本章关键文本与输入边界（必须遵守）", [
+          "本章概要中的人物直接台词是关键台词：除作者本轮明确要求修改外，成章必须逐字完整保留，不得润色、改写、删减、替换，即使它与文风或防AI味规则冲突也保留；作者会自己处理不合适之处。",
+          "专名、方案名保留原词。",
+          "分镜只是事件/意图/效果，不是正文草稿；不要照抄其中的文字、动作、表情、语气或补丁；具体动作、对白、神态、节奏由你决定。事件、因果、信息顺序、反应与结果不得改变。"
+        ].join("\n"))
+      ];
   if (!input.storyboard) {
     const spine = [
       p.turn ? `局面：${p.turn}` : "",

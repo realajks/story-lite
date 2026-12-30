@@ -1,7 +1,7 @@
 import { getChapterContent } from "../services/content.js";
 import { getChapter } from "../services/outline.js";
 import { getStory } from "../services/story.js";
-import { readActivePolishRules, readActiveRules } from "./styles.js";
+import { readActivePolishRules, readActiveRules, resolvePolishTemplateName } from "./styles.js";
 import { getFeatureTemperature, getFeatureMaxTokens } from "../services/settings.js";
 import { polisherPrompt } from "../prompts/reviewer.js";
 import type { AIClient } from "../ai/client.js";
@@ -10,17 +10,19 @@ export interface PolishResult {
   original: string;
   polished: string;
   note: string;
+  polish_template?: string;
   /** 生成时正文版本；恢复/应用对照前用于判断正文是否已变化 */
   content_updated_at: number;
 }
 
-/** AI 润色（执行型，低温；只按指令/风格改，不做越权重写） */
+/** AI 润色（支持显式指定润色提示词模板） */
 export async function polishChapter(
   client: AIClient,
   chapterId: string,
   instruction: string,
   style?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  polishTemplate?: string
 ): Promise<PolishResult> {
   const ch = getChapter(chapterId);
   if (!ch) throw new Error("章节不存在");
@@ -33,7 +35,8 @@ export async function polishChapter(
 
   // 润色统一读取总库：写作要求（保持作者语感/叙事口径）+ 对应文风润色要求（文字质量）。
   const storyRules = readActiveRules(style, 12000);
-  const polishRules = readActivePolishRules(style, 12000);
+  const polishTemplateName = resolvePolishTemplateName(polishTemplate, style);
+  const polishRules = readActivePolishRules(style, 12000, polishTemplateName);
   const rules = [
     storyRules ? `【写作要求（故事相关）】\n${storyRules}` : "",
     polishRules ? `【文风润色要求（文字质量）】\n${polishRules}` : ""
@@ -50,6 +53,7 @@ export async function polishChapter(
     original,
     polished: result.polished ?? "",
     note: result.note ?? "",
+    polish_template: polishTemplateName,
     content_updated_at: view?.updated_at ?? 0
   };
 }

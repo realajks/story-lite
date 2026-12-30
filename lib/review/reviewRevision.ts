@@ -57,8 +57,17 @@ export async function reviseChapterFromReview(
 
   const storyRulesRaw = readActiveRules(style, 200000);
   const tagInfo = extractStyleTagRules(storyRulesRaw);
-  const usedTags = new Set((getStoryboard(chapterId)?.shots ?? []).map((shot) => shot.end_beat.type));
+  const storyboard = getStoryboard(chapterId);
+  const usedTags = new Set((storyboard?.shots ?? []).map((shot) => shot.end_beat.type));
   const tagRules = filterTagRules(tagInfo.rules, usedTags);
+  const highlightShots = (storyboard?.shots ?? [])
+    .filter((shot) => shot.highlight_role)
+    .map((shot) => ({
+      seq: shot.seq,
+      title: shot.title,
+      reason: shot.highlight_reason,
+      role: shot.highlight_role
+    }));
   const storyRules = tagInfo.cleanText.slice(0, 8000);
   const polishRules = readActivePolishRules(style, 8000);
   const rules = [
@@ -78,7 +87,9 @@ export async function reviseChapterFromReview(
           content: original,
           report,
           rules,
-          tagRules
+          tagRules,
+          highlightRule: tagInfo.highlightRule,
+          highlightShots
         })
       }
     ],

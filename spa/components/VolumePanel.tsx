@@ -5,6 +5,7 @@ import StorylineMini from "./StorylineMini";
 import { useJobs, jobBusy, refreshJobs, useJobEndRefresh } from "../hooks/useJobs";
 import type { Chapter, OutlineTree, Story, Storyline, SynopsisBeat, Volume } from "../types";
 import ChapterFormFields, { chapterFormFrom, chapterFormPayload, type ChapterFormValues } from "./ChapterFormFields";
+import { ChapterLockBadge } from "./ChapterLockIcon";
 
 interface VolumeFormValues {
   title: string;
@@ -17,7 +18,7 @@ interface VolumeFormValues {
 
 interface BatchPipelinePreview {
   volume: { id: string; vol_no: number; title: string };
-  selected: { id: string; chapter_no: number; title: string; has_content: boolean }[];
+  selected: { id: string; chapter_no: number; title: string; has_content: boolean; settings_locked?: boolean }[];
   skippedLocked: { id: string; chapter_no: number; title: string }[];
 }
 
@@ -29,10 +30,10 @@ const BATCH_STAGE_OPTIONS = [
 ] as const;
 type BatchStopStage = typeof BATCH_STAGE_OPTIONS[number]["value"];
 const BATCH_STAGE_SCOPE: Record<BatchStopStage, string> = {
-  outline: "只生成章设定并逐章做 AI 分析；旧正文、旧分镜保持不动。",
-  storyboard: "生成章设定、分析并逐章生成分镜细纲；旧正文会清理留档，不生成新正文。",
-  prose: "生成章纲、分镜并逐章成章，最后逐章定稿归纳；不开启评分修订。",
-  audit: "生成章纲、分镜、逐章成章，再逐章评分修订（未达标继续），最后逐章定稿归纳。"
+  outline: "只生成章设定并逐章做 AI 分析（章设定已锁定的章自动跳过）；旧正文、旧分镜保持不动。",
+  storyboard: "生成章设定、分析并逐章生成分镜细纲（章设定已锁定的章直接从分镜开始）；旧正文会清理留档，不生成新正文。",
+  prose: "生成章纲、分镜并逐章成章（章设定已锁定的章跳过章纲），最后逐章定稿归纳；不开启评分修订。",
+  audit: "生成章纲、分镜、逐章成章（章设定已锁定的章跳过章纲），再逐章评分修订（未达标继续），最后逐章定稿归纳。"
 };
 const BATCH_STAGE_LABEL: Record<BatchStopStage, string> = {
   outline: "章纲", storyboard: "分镜", prose: "正文", audit: "审计"
@@ -137,6 +138,14 @@ export default function VolumePanel({
       .finally(() => { if (!cancelled) setBatchPreviewBusy(false); });
     return () => { cancelled = true; };
   }, [batchOpen, vol?.id, batchForm.startId, batchForm.count, story.id]);
+  // 本批所选章节章设定全部锁定时，章纲阶段无事可做：切到分镜（服务端另有拦截兜底）
+  useEffect(() => {
+    if (!batchOpen) return;
+    if (batchForm.stopStage !== "outline") return;
+    if (batchPreview && batchPreview.selected.length > 0 && batchPreview.selected.every((c) => c.settings_locked)) {
+      setBatchForm((f) => ({ ...f, stopStage: "storyboard" }));
+    }
+  }, [batchOpen, batchForm.stopStage, batchPreview]);
   const busyPlan = jobBusy(jobs, { storyId: story.id }); // 同故事规划类任务在跑
   const busyThisVol = jobBusy(jobs, { storyId: story.id, volumeId: vol?.id ?? "" }); // 本卷任务在跑
   const [msg, setMsg] = useState<{ kind: "info" | "error" | "success" | "warn"; text: string } | null>(null);
@@ -155,10 +164,12 @@ export default function VolumePanel({
   /** 点「重生成卷章目」：本卷已有旧章先确认作废 → 问答开着弹问答、关着直接重生成 */
   const clickRegen = async () => {
     const hasOldChapters = (vol?.chapters.length ?? 0) > 0;
+    const preservedChapters = (vol?.chapters ?? []).filter((c) => c.locked || c.settings_locked).length;
     if (hasOldChapters && !window.confirm(
-      "重新生成卷章目会把本卷现有章节全部作废。\n\n" +
+      "重新生成卷章目会把本卷未锁定的现有章节作废" +
+      (preservedChapters > 0 ? `（${preservedChapters} 章为 🔒 正文锁 / 🔒 章设定锁，会保留、不重写）` : "") + "。\n\n" +
       "· 章级便签（灵感）将提升到故事级，不会丢失（卷级便签保留）\n" +
-      "· 旧章伏笔、角色经历将删除（随旧章剧情作废）\n" +
+      "· 被作废旧章的伏笔、角色经历将删除（随旧章剧情作废）\n" +
       "· 旧正文/细纲仍留档可回滚\n\n" +
       "确定重新生成本卷章目？"
     )) return;
@@ -190,6 +201,8 @@ export default function VolumePanel({
   const batchStageIndex = BATCH_STAGE_OPTIONS.findIndex((o) => o.value === batchStage);
   const batchWritesProse = batchStage === "prose" || batchStage === "audit";
   const batchContentCount = batchPreview?.selected.filter((c) => c.has_content).length ?? 0;
+  const batchSettingsLocked = batchPreview?.selected.filter((c) => c.settings_locked) ?? [];
+  const batchAllSettingsLocked = Boolean(batchPreview && batchPreview.selected.length > 0 && batchSettingsLocked.length === batchPreview.selected.length);
   const batchJob = jobs.find((j) => j.storyId === story.id && j.kind === "batch_writer");
   const batchRunning = batchBusy || Boolean(batchJob);
   const batchProgressText = batchJob?.progress
@@ -273,6 +286,7 @@ export default function VolumePanel({
     if (!Number.isFinite(n) || n < 1 || n > 50) { setMsg({ kind: "error", text: "生成章数需为 1–50 的整数。" }); return; }
     const selected = batchPreview?.selected.length ?? n;
     const skip = batchPreview?.skippedLocked.length ?? 0;
+    const settingsLockedCount = batchSettingsLocked.length;
     const names = batchPreview?.selected.slice(0, 10).map((c) => "第 " + c.chapter_no + " 章").join("、") || "本批未锁定章节";
     const chosen = names + (selected > 10 ? " 等" : "");
     const stage = batchForm.stopStage;
@@ -281,7 +295,8 @@ export default function VolumePanel({
     if (!window.confirm(
       "将执行到「" + stageLabel + "」阶段：" + scope + "\n\n"
       + "本批处理 " + selected + " 个未锁定章节；"
-      + (skip ? "已锁定章节 " + skip + " 个将跳过且不修改；" : "")
+      + (skip ? "正文锁章节 " + skip + " 个将跳过且不修改；" : "")
+      + (settingsLockedCount ? "其中 " + settingsLockedCount + " 章章设定已锁定（不改写章设定、不做 AI 分析）；" : "")
       + "目标章节：" + chosen + "。"
       + "\n旧内容按所选阶段自动留档。"
       + "\n\n确定开始批量成章？"
@@ -308,7 +323,7 @@ export default function VolumePanel({
       const d = await res.json().catch(() => ({})) as { error?: string };
       if (!res.ok) throw new Error(d.error ?? "启动批量成章失败");
       setBatchOpen(false);
-      setMsg({ kind: "info", text: "批量成章已启动（后台运行，执行到「" + stageLabel + "」阶段，锁定章已跳过）。过程与每章结果见顶部工作状态栏；完成后会自动刷新本卷。" });
+      setMsg({ kind: "info", text: "批量成章已启动（后台运行，执行到「" + stageLabel + "」阶段，正文锁章节已跳过）。过程与每章结果见顶部工作状态栏；完成后会自动刷新本卷。" });
       refreshJobs();
     } catch (e) {
       setBatchErr((e as Error).message || "启动批量成章失败");
@@ -348,6 +363,7 @@ export default function VolumePanel({
     try {
       const p = chapterFormPayload(editForm);
       await outlineApi.updateChapter(editingChapter.id, {
+        settings_locked: editForm.settingsLocked,
         title: p.title || editingChapter.title,
         summary: p.summary,
         attributes: p.attributes,
@@ -390,9 +406,9 @@ export default function VolumePanel({
     if (sel.length === 0) return;
     const preview = sel.slice(0, 8).map((c) => `第${c.chapter_no}章${c.title ? "《" + c.title + "》" : ""}`).join("、");
     const more = sel.length > 8 ? `…等 ${sel.length} 章` : "";
-    const lockedOnes = sel.filter((c) => c.locked);
+    const lockedOnes = sel.filter((c) => c.locked || c.settings_locked);
     if (lockedOnes.length > 0 && !window.confirm(
-      `选中的章节里有 ${lockedOnes.length} 章是「🔒 锁定定稿」：${lockedOnes.slice(0, 5).map((c) => `第${c.chapter_no}章《${c.title || "未命名"}》`).join("、")}${lockedOnes.length > 5 ? "…" : ""}。\n\n锁定章通常是不该动的定稿；确定连同它们一起删除？`
+      `选中的章节里有 ${lockedOnes.length} 章已加锁（🔒 正文锁 / 🔒 章设定锁）：${lockedOnes.slice(0, 5).map((c) => `第${c.chapter_no}章《${c.title || "未命名"}》`).join("、")}${lockedOnes.length > 5 ? "…" : ""}。\n\n锁定章通常是不该动的；确定连同它们一起删除？`
     )) return;
     if (!window.confirm(
       `确定删除选中的 ${sel.length} 章？\n\n${preview}${more}\n\n将一并删除这些章的相关数据：\n· 章目录整体留档（正文/细纲可找回）\n· 埋设于这些章的伏笔整条删除；其他伏笔中「呼应于这些章」的记录删除\n· 这些章的角色经历、故事线节点、待确认伏笔候选清除\n· 章下便签移到故事级（保留）\n· 删除前会自动快照故事级数据（archive/chapter-delete-时间）\n\n之后卷内章号会按顺序显示。`
@@ -429,7 +445,7 @@ export default function VolumePanel({
 
   const removeChapter = async (ch: Chapter) => {
     const label = `第${ch.chapter_no}章${ch.title ? "《" + ch.title + "》" : ""}`;
-    if (ch.locked && !window.confirm(`${label} 是「🔒 锁定定稿」。\n\n锁定章通常是不该动的定稿；确定删除？`)) return;
+    if ((ch.locked || ch.settings_locked) && !window.confirm(`${label} 已加锁（🔒 正文锁 / 🔒 章设定锁）。\n\n锁定章通常是不该动的；确定删除？`)) return;
     if (!window.confirm(`删除章节 ${label}？\n\n章目录会整体留档（正文/细纲可找回）；\n该章埋设的伏笔将整条删除，其他伏笔中「呼应于该章」的记录删除；\n该章的角色经历、故事线节点、待确认伏笔候选清除；章下便签移到故事级；\n删除前自动快照故事级数据（archive/chapter-delete-时间）。`)) return;
     try {
       const r = await outlineApi.deleteChapter(ch.id);
@@ -694,7 +710,7 @@ export default function VolumePanel({
               className="btn sm"
               onClick={openBatch}
               disabled={batchRunning || busyPlan || busyThisVol}
-              title="按严格顺序批量生成：章设定 → 章设定分析 → 分镜细纲 → 成章；可逐章评分修订与定稿归纳；锁定章跳过"
+              title="按严格顺序批量生成：章设定 → 章设定分析 → 分镜细纲 → 成章；可逐章评分修订与定稿归纳；正文锁章节跳过，章设定锁章节跳过章纲"
             >🖊 批量成章</button>
             <button className="btn sm primary" onClick={openCreateChapter}>＋ 手动新建章节</button>
           </div>
@@ -768,7 +784,7 @@ export default function VolumePanel({
                 <span className="ch-no">第 {ch.chapter_no} 章</span>
                 <span className="ch-title">{ch.title || "未命名章"}</span>
                 <span className={`badge ${ch.status}`}>{ch.status === "confirmed" ? "已确认" : "草稿"}</span>
-                {ch.locked && <span className="badge confirmed" title="已锁定定稿：重生成章目时本章保留，后续规划以已写内容为准">🔒 定稿</span>}
+                <ChapterLockBadge chapter={ch} />
                 <button
                   className="btn sm ghost"
                   onClick={(e) => { e.stopPropagation(); openChapterEdit(ch); }}
@@ -825,7 +841,7 @@ export default function VolumePanel({
             <div className="card-sub">
               严格按顺序执行：章纲（批量章设定 + 逐章 AI 分析）→ 分镜细纲 → 正文成章（含逐章定稿归纳）→ 审计（逐章评分修订到 85 分）。
               <br />
-              用下面的滑块选择<b>执行到哪个阶段</b>；未选到的后续阶段不会执行。<b>锁定章只作参考、不修改、不计数</b>。运行中可关闭此窗口，全部步骤与等待/完成/失败状态在顶部工作状态栏展开查看。
+              用下面的滑块选择<b>执行到哪个阶段</b>；未选到的后续阶段不会执行。<b>正文锁章节只作参考、不修改、不计数</b>；<b>章设定锁章节会跳过章纲（不改写章设定、不做 AI 分析），直接从分镜开始</b>。运行中可关闭此窗口，全部步骤与等待/完成/失败状态在顶部工作状态栏展开查看。
               <br />
               批量成章读取<b>已保存</b>的卷总纲与关键节点；如果刚才修改了卷总纲，请先点「仅保存总纲」再启动。
             </div>
@@ -834,12 +850,12 @@ export default function VolumePanel({
                 <span className="label">起始章</span>
                 <select className="ed-input" value={batchForm.startId} onChange={(e) => setBatchForm((f) => ({ ...f, startId: e.target.value }))}>
                   {chapters.map((c) => (
-                    <option key={c.id} value={c.id}>第 {c.chapter_no} 章《{c.title || "未命名"}》{c.locked ? "（已锁定，跳过）" : ""}</option>
+                    <option key={c.id} value={c.id}>第 {c.chapter_no} 章《{c.title || "未命名"}》{c.locked ? "（正文锁，跳过）" : ""}</option>
                   ))}
                 </select>
               </label>
               <label className="field">
-                <span className="label">生成章数（1–50，锁定章跳过不计）</span>
+                <span className="label">生成章数（1–50，正文锁章节跳过不计）</span>
                 <input
                   type="number"
                   min={1}
@@ -853,7 +869,7 @@ export default function VolumePanel({
               <span className="label">执行到哪个阶段（拖动滑块）</span>
               <input
                 type="range"
-                min={0}
+                min={batchAllSettingsLocked ? 1 : 0}
                 max={BATCH_STAGE_OPTIONS.length - 1}
                 step={1}
                 value={batchStageIndex < 0 ? 0 : batchStageIndex}
@@ -870,6 +886,8 @@ export default function VolumePanel({
                     type="button"
                     className={`btn sm ${batchStage === option.value ? "primary" : ""}`}
                     style={{ flex: 1, fontSize: 12, padding: "2px 6px" }}
+                    disabled={option.value === "outline" && batchAllSettingsLocked}
+                    title={option.value === "outline" && batchAllSettingsLocked ? "本批所选章节的章设定均已锁定，章纲阶段无事可做" : undefined}
                     onClick={() => setBatchForm((f) => ({ ...f, stopStage: option.value }))}
                   >
                     {option.label}
@@ -880,6 +898,12 @@ export default function VolumePanel({
                 当前：<b>{batchStageLabel}</b> 阶段 — {batchStageScope}
                 <br />
                 写作要求与写作附加要求只在「正文 / 审计」阶段生效。
+                {batchAllSettingsLocked && (
+                  <>
+                    <br />
+                    本批所选章节章设定均已锁定：不重写章设定、不做 AI 分析，直接从分镜开始；「写到哪个剧情 / 指定剧情」已停用。
+                  </>
+                )}
               </div>
             </div>
             <label className="field">
@@ -887,6 +911,7 @@ export default function VolumePanel({
               <textarea
                 className="ed-input"
                 rows={3}
+                disabled={batchAllSettingsLocked}
                 value={batchForm.targetPlot}
                 onChange={(e) => setBatchForm((f) => ({ ...f, targetPlot: e.target.value }))}
                 placeholder="例：写到主角进入内门、发现师父秘密为止。不填则按卷总纲和本批章数自然推进。"
@@ -905,6 +930,7 @@ export default function VolumePanel({
               <textarea
                 className="ed-input"
                 rows={3}
+                disabled={batchAllSettingsLocked}
                 value={batchForm.specifiedPlot}
                 onChange={(e) => setBatchForm((f) => ({ ...f, specifiedPlot: e.target.value }))}
                 placeholder="例：第 3 章发现密信；第 4 章与师长对峙；第 5 章逃出山门。可自由补充事件、转折、对白或必须落实的要求。"
@@ -939,8 +965,11 @@ export default function VolumePanel({
                 {"执行到「" + batchStageLabel + "」阶段：" + batchStageScope}
                 {"\n本批处理 " + batchPreview.selected.length + " 章：" + batchPreview.selected.map((c) => "第 " + c.chapter_no + " 章《" + (c.title || "未命名") + "》").join("、")}
                 {"\n" + (batchPreview.skippedLocked.length
-                  ? "已锁定跳过（仅作参考）：" + batchPreview.skippedLocked.map((c) => "第 " + c.chapter_no + " 章").join("、")
-                  : "本批范围内没有锁定章。")}
+                  ? "正文锁跳过（仅作参考）：" + batchPreview.skippedLocked.map((c) => "第 " + c.chapter_no + " 章").join("、")
+                  : "本批范围内没有正文锁章节。")}
+                {batchSettingsLocked.length > 0
+                  ? "\n章设定已锁定（跳过章设定重写与 AI 分析，按现有设定生成分镜/正文）：" + batchSettingsLocked.map((c) => "第 " + c.chapter_no + " 章").join("、")
+                  : ""}
                 {batchContentCount > 0
                   ? "\n其中 " + batchContentCount + " 章已有正文；"
                     + (batchStage === "outline"

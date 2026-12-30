@@ -13,7 +13,12 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
 
 export async function PATCH(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
-  const ch = updateChapter(id, await req.json());
+  const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+  // 布尔锁统一归一化，避免字符串 "false" 被当作真值
+  const toBool = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
+  if ("settings_locked" in body) body.settings_locked = toBool(body.settings_locked);
+  if ("locked" in body) body.locked = toBool(body.locked);
+  const ch = updateChapter(id, body as never);
   if (!ch) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
   return NextResponse.json({ chapter: ch });
 }

@@ -86,14 +86,12 @@ export function planFromPoints(ch: ChapterRow, points: PlotPointRow[]): ChapterP
 
 /** 新分镜没有旧剧情点/旧章纲时，构造一个骨架 plan；分镜内容由 brief_section 提供 */
 function planFromStoryboard(ch: ChapterRow, sb: Storyboard): ChapterPlan {
-  const last = sb.shots[sb.shots.length - 1];
-  const hookShot = [...sb.shots].reverse().find((s) => s.end_beat.is_chapter_hook) ?? last;
   return {
     summary: ch.summary || sb.shots.map((s) => s.conflict_action).filter(Boolean).join("；"),
-    // 有分镜时，旧章级 turn/cost/hook 不再进入成章；章末落点只取新分镜自己的落点。
+    // 有分镜时，旧章级 turn/cost 不进入成章；章末钩子仍以作者本章设定为准。
     turn: "",
     cost: "",
-    hook: hookShot?.end_beat.text || "",
+    hook: ch.hook || "",
     info_gap: "",
     pov: sb.shots.find((s) => s.pov)?.pov,
     target_words: ch.word_target || sb.target_words || 3000,
@@ -118,12 +116,11 @@ function planFromChapter(ch: ChapterRow): ChapterPlan {
 function storyboardHay(sb: Storyboard): string {
   return [
     sb.frame?.pov_plan || "",
-    sb.frame?.notes || "",
     sb.frame?.cross_chapter?.from_prev || "",
     sb.frame?.cross_chapter?.note || "",
     ...sb.shots.flatMap((s) => [
-      s.title, s.where, s.time, s.pov, s.conflict_action, s.end_beat.text,
-      ...s.cast.map((c) => c.name), ...s.props, ...s.forbidden,
+      s.title, s.where, s.time, s.pov, s.conflict_action, s.texture_goal,
+      ...s.cast.map((c) => c.name), ...s.forbidden,
       ...s.reveals.map((r) => r.fact), ...s.supplements.map((x) => x.text)
     ])
   ].filter(Boolean).join(" ");

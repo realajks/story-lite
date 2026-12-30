@@ -5,6 +5,7 @@ import { readStoryReviewAutoHistory, runStoryReviewAuto } from "@/lib/review/sto
 import { isWorkflowEnabled, resolveClientFor } from "@/lib/services/settings";
 import { findConflict, withJob } from "@/lib/services/jobs";
 import { clearPendingAI } from "@/lib/services/pendingAI";
+import { CHAPTER_LOCKED_MESSAGE } from "@/lib/services/content";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -27,6 +28,7 @@ export async function POST(req: Request, { params }: Ctx) {
   const { id } = await params;
   const chapter = getChapter(id);
   if (!chapter) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
+  if (chapter.locked) return NextResponse.json({ error: CHAPTER_LOCKED_MESSAGE }, { status: 409 });
   const style = (await req.json().catch(() => ({})) as { style?: unknown }).style;
   const styleName = typeof style === "string" && style.trim() ? style.trim() : undefined;
 

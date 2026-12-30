@@ -86,6 +86,7 @@ export async function analyzeChapterSettings(
   const { signal, userIntent } = opts;
   const chapter = getChapter(chapterId);
   if (!chapter) throw new Error("章节不存在");
+  if (chapter.settings_locked) throw new Error("本章章设定已锁定：请在章设定里先解除锁定，再做 AI 分析（手动修改不受影响）。");
   const storyId = chapter.story_id;
   const story = getStory(storyId);
   if (!story) throw new Error("故事不存在");

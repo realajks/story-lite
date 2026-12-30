@@ -7,13 +7,14 @@ import { getChapter } from "./outline.js";
  * 后台 AI 任务产生的“待应用预览结果”持久化（按章存放在章目录）：
  * - polish：润色对照（用户切页/刷新后仍可恢复，应用或放弃后清除）
  * - review_revision：按复核报告修改润色（同上）
+ * - deai_revision：按去AI味建议生成的修订对照（同上）
  *
  * 这些结果不直接改正文，写入由作者在页面确认后执行；文件只是恢复弹窗/对照用。
  */
-export type PendingChapterKind = "polish" | "review_revision";
+export type PendingChapterKind = "polish" | "review_revision" | "deai_revision";
 export type PendingStoryKind = "character_suggest";
 
-const CHAPTER_KINDS: PendingChapterKind[] = ["polish", "review_revision"];
+const CHAPTER_KINDS: PendingChapterKind[] = ["polish", "review_revision", "deai_revision"];
 
 function chapterPendingFile(chapterId: string, kind: PendingChapterKind): string | null {
   const ch = getChapter(chapterId);

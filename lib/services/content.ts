@@ -5,6 +5,14 @@ import { getChapter } from "./outline.js";
 import { getPlotPoints } from "./detail.js";
 import { stripHtml } from "../review/stats.js";
 
+export const CHAPTER_LOCKED_MESSAGE = "正文已锁定，修改请解锁。";
+
+/** 正文锁（chapter.locked）是硬门槛：手动保存、成章、复核/去AI味写回、清空等都不能越过。 */
+export function assertChapterUnlocked(chapterId: string): void {
+  const ch = getChapter(chapterId);
+  if (ch?.locked) throw new Error(CHAPTER_LOCKED_MESSAGE);
+}
+
 /**
  * 章节正文存储（M5 升级：双版本 + 剧情点分段；v0.1 存储改造后落单章文件）。
  *   data/stories/<folder>/卷N/第M章/content.json
@@ -120,6 +128,7 @@ export function saveChapterContent(
   chapterId: string,
   content: string
 ): { content: string; updated_at: number; word_count: number } | null {
+  assertChapterUnlocked(chapterId);
   const found = readEntry(chapterId);
   if (!found) return null;
   const e = found.entry;
@@ -145,6 +154,7 @@ export function saveAiDraft(
   fullContent: string,
   blocks: { plot_point_id: string; html: string }[]
 ): ChapterContentView | null {
+  assertChapterUnlocked(chapterId);
   const found = readEntry(chapterId);
   if (!found) return null;
   const e = found.entry;
@@ -167,6 +177,7 @@ export function saveSegment(
   plotPointId: string,
   content: string
 ): ChapterContentView | null {
+  assertChapterUnlocked(chapterId);
   const found = readEntry(chapterId);
   if (!found) return null;
   const e = found.entry;
@@ -189,6 +200,7 @@ export function saveSegment(
  * .legacy-<ts> 留档后可回滚，然后落空条目。返回是否实际清除了内容。
  */
 export function clearChapterContent(chapterId: string): { cleared: boolean } {
+  assertChapterUnlocked(chapterId);
   const found = readEntry(chapterId);
   if (!found) return { cleared: false };
   const e = found.entry;

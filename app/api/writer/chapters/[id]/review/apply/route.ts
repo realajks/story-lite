@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getChapter } from "@/lib/services/outline";
-import { backupContentFile, getChapterContent, saveChapterContent } from "@/lib/services/content";
+import { backupContentFile, CHAPTER_LOCKED_MESSAGE, getChapterContent, saveChapterContent } from "@/lib/services/content";
 import { getStoryReview } from "@/lib/review/storyReview";
 import { findConflict } from "@/lib/services/jobs";
 import { clearAllPendingAI } from "@/lib/services/pendingAI";
@@ -13,6 +13,7 @@ export async function POST(req: Request, { params }: Ctx) {
   const { id } = await params;
   const chapter = getChapter(id);
   if (!chapter) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
+  if (chapter.locked) return NextResponse.json({ error: CHAPTER_LOCKED_MESSAGE }, { status: 409 });
 
   let body: { content: string; expected_updated_at: number; expected_reviewed_at?: number };
   try {

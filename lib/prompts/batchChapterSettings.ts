@@ -18,6 +18,8 @@ export interface BatchChapterSettingsContext {
   selectedChapters: { chapter_no: number; title?: string }[];
   /** 本卷所有锁定章节：只作事实参考，不修改、不输出 */
   lockedChapters: { chapter_no: number; title: string; summary?: string; prose_summary?: string }[];
+  /** 本卷章设定已锁定的章节：章设定固定，只作边界参考；本批不为其输出章设定 */
+  fixedSettingsChapters?: { chapter_no: number; title: string; summary?: string }[];
   previousContext?: string;
   targetPlot?: string;
   specifiedPlot?: string;
@@ -36,7 +38,7 @@ export function batchChapterSettingsSystemPrompt(): string {
 }
 
 export function batchChapterSettingsUserPrompt(ctx: BatchChapterSettingsContext): string {
-  const { story, volume, selectedChapters, lockedChapters } = ctx;
+  const { story, volume, selectedChapters, lockedChapters, fixedSettingsChapters = [] } = ctx;
   const guide = genreGuideFor(story.genre || "", story.story_template || "");
   const lines: string[] = [];
 
@@ -78,6 +80,14 @@ ${lockedChapters.map((c) => `- 【锁定】第 ${c.chapter_no} 章《${c.title |
 锁定章保持原章号与原内容；本批其他章的设定必须自然承接锁定章事实，不能改写、覆盖或把它们当作待写章节。`);
   } else {
     lines.push("\n## 已锁定章节\n本卷无锁定章节。");
+  }
+
+  if (fixedSettingsChapters.length) {
+    lines.push(`
+## 章设定已锁定的章节（章设定固定，不要输出这些章的章设定）
+${fixedSettingsChapters.map((c) => `- 第 ${c.chapter_no} 章《${c.title || "未命名"}》：${c.summary || "（无概要）"}`).join("\n")}
+
+这些章的章设定不会被改写；本批只为「本批输出章号」里的章节生成章设定。其他章的设定应自然衔接这些固定设定，但不得覆盖它们，也不要为它们输出章设定。它们的正文/分镜可能在本批重做，引用时以章设定为准，不要依赖旧正文摘要。`);
   }
 
   if (ctx.previousContext?.trim()) {

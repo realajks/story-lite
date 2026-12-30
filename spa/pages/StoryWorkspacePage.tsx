@@ -13,6 +13,9 @@ import DesignStudioPanel from "../components/DesignStudioPanel";
 import AssistantPanel from "../components/AssistantPanel";
 import StorylinesPanel from "../components/StorylinesPanel";
 import ChapterPage from "../components/ChapterPage";
+import ChapterModifyMode from "../components/ChapterModifyMode";
+import type { ChapterModifyModeHandle } from "../components/ChapterModifyMode";
+import ChapterLockButton from "../components/ChapterLockButton";
 import { useJobs, useJobEndRefresh } from "../hooks/useJobs";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -35,12 +38,21 @@ type View =
   | { kind: "overview" }
   | { kind: "volume"; volumeId: string }
   | { kind: "detail"; chapterId: string }
+  | { kind: "modify"; chapterId: string }
   | { kind: "edit"; chapterId: string };
 
 export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
   const [detail, setDetail] = useState<StoryDetail | null>(null);
   const [tree, setTree] = useState<OutlineTree | null>(null);
-  const [view, setView] = useState<View>({ kind: "info" });
+  const [view, setViewState] = useState<View>({ kind: "info" });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const modifyRef = useRef<ChapterModifyModeHandle | null>(null);
+  const modifyGuardActiveRef = useRef(false);
+  const suppressPopRef = useRef(false);
+  const [pendingView, setPendingView] = useState<View | null>(null);
+  const [guardSaving, setGuardSaving] = useState(false);
+  const [guardError, setGuardError] = useState("");
   const [error, setError] = useState("");
   const [treeHidden, setTreeHidden] = useState(() => localStorage.getItem("st-tree-hide") === "1");
   const [loading, setLoading] = useState(true);
@@ -119,6 +131,86 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
     await refreshDetail();
   };
 
+  /** 网页内导航统一走这里：修改模式有未保存内容时先拦截并弹保存/不保存确认。 */
+  const navigate = (next: View) => {
+    const current = viewRef.current;
+    const sameModifyChapter = current.kind === "modify" && next.kind === "modify" && next.chapterId === current.chapterId;
+    if (current.kind === "modify" && !sameModifyChapter && modifyRef.current?.isDirty()) {
+      setGuardError("");
+      setPendingView(next);
+      return;
+    }
+    setViewState(next);
+  };
+
+  // 修改模式期间在历史里加一层“同 URL”哨兵，浏览器后退先落到这层，
+  // 从而能在真正离开前弹保存确认；普通应用内离开时再把这层退掉。
+  useEffect(() => {
+    if (view.kind === "modify") {
+      if (!modifyGuardActiveRef.current) {
+        window.history.pushState({ ...(window.history.state ?? {}), stModifyGuard: true }, "", window.location.href);
+        modifyGuardActiveRef.current = true;
+      }
+    } else if (modifyGuardActiveRef.current) {
+      modifyGuardActiveRef.current = false;
+      suppressPopRef.current = true;
+      window.history.back();
+    }
+  }, [view.kind]);
+
+  useEffect(() => {
+    const onPop = () => {
+      if (suppressPopRef.current) {
+        suppressPopRef.current = false;
+        return;
+      }
+      const current = viewRef.current;
+      if (current.kind !== "modify") return;
+      const target: View = { kind: "edit", chapterId: current.chapterId };
+      if (modifyRef.current?.isDirty()) {
+        // 先补回一层同 URL 哨兵，避免弹窗期间再按后退直接离开故事页。
+        window.history.pushState({ ...(window.history.state ?? {}), stModifyGuard: true }, "", window.location.href);
+        modifyGuardActiveRef.current = true;
+        setGuardError("");
+        setPendingView(target);
+      } else {
+        modifyGuardActiveRef.current = false;
+        setViewState(target);
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const guardSaveAndLeave = async () => {
+    if (!pendingView || guardSaving) return;
+    setGuardSaving(true);
+    setGuardError("");
+    const res = await modifyRef.current?.save();
+    if (res?.ok) {
+      const target = pendingView;
+      setPendingView(null);
+      setViewState(target);
+    } else {
+      setGuardError(res?.message || "保存失败，未离开。");
+    }
+    setGuardSaving(false);
+  };
+
+  const guardDiscardAndLeave = () => {
+    if (!pendingView || guardSaving) return;
+    modifyRef.current?.discardDraft();
+    const target = pendingView;
+    setPendingView(null);
+    setViewState(target);
+  };
+
+  const guardCancel = () => {
+    if (guardSaving) return;
+    setPendingView(null);
+    setGuardError("");
+  };
+
   const toggleTree = () => setTreeHidden((v) => {
     localStorage.setItem("st-tree-hide", v ? "0" : "1");
     return !v;
@@ -135,6 +227,12 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
   const story = detail.story;
   const volumes = tree?.volumes ?? [];
   const allChapters = volumes.flatMap((v) => v.chapters);
+  // 编辑器书眉用：当前章所属卷（仅卷/章架构下显示）
+  const editChapter = view.kind === "edit" ? allChapters.find((c) => c.id === view.chapterId) ?? null : null;
+  const editVol = editChapter ? volumes.find((v) => v.chapters.some((c) => c.id === editChapter.id)) : undefined;
+  const editVolTitle = editVol && story.architecture === "volumes"
+    ? `${editVol.vol_no}卷${editVol.title ? " " + editVol.title : ""}`
+    : "";
 
   const isVolActive = (volId: string) => view.kind === "volume" && view.volumeId === volId;
   // 简易模式：故事管理/伏笔管理收进「⚙️ 高级」折叠；完整模式照旧直接展示
@@ -143,7 +241,7 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
     <div
       key="sl"
       className={`tree-ch ${view.kind === "storylines" ? "active" : ""}`}
-      onClick={() => setView({ kind: "storylines" })}
+      onClick={() => navigate({ kind: "storylines" })}
     >
       <span className="no">🧵</span>
       <span className="t">故事管理</span>
@@ -153,7 +251,7 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
     <div
       key="fs"
       className={`tree-ch ${view.kind === "foreshadows" ? "active" : ""}`}
-      onClick={() => setView({ kind: "foreshadows" })}
+      onClick={() => navigate({ kind: "foreshadows" })}
     >
       <span className="no">📌</span>
       <span className="t">伏笔管理</span>
@@ -170,21 +268,21 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
         <div className="sidebar-section-title">故事 · {story.title || "未命名"}</div>
         <div
           className={`tree-ch ${view.kind === "info" ? "active" : ""}`}
-          onClick={() => setView({ kind: "info" })}
+          onClick={() => navigate({ kind: "info" })}
         >
           <span className="no">📋</span>
           <span className="t">故事信息</span>
         </div>
         <div
           className={`tree-ch ${view.kind === "materials" ? "active" : ""}`}
-          onClick={() => setView({ kind: "materials" })}
+          onClick={() => navigate({ kind: "materials" })}
         >
           <span className="no">📥</span>
           <span className="t">设计稿导入</span>
         </div>
         <div
           className={`tree-ch ${view.kind === "assistant" ? "active" : ""}`}
-          onClick={() => setView({ kind: "assistant" })}
+          onClick={() => navigate({ kind: "assistant" })}
         >
           <span className="no">🤖</span>
           <span className="t">AI 助手</span>
@@ -192,14 +290,14 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
         {!isSimple && <>{storylinesItem}{foreshadowsItem}</>}
         <div
           className={`tree-ch ${view.kind === "characters" ? "active" : ""}`}
-          onClick={() => setView({ kind: "characters" })}
+          onClick={() => navigate({ kind: "characters" })}
         >
           <span className="no">👥</span>
           <span className="t">角色管理</span>
         </div>
         <div
           className={`tree-ch ${view.kind === "overview" ? "active" : ""}`}
-          onClick={() => setView({ kind: "overview" })}
+          onClick={() => navigate({ kind: "overview" })}
         >
           <span className="no">🗺️</span>
           <span className="t">大纲总览</span>
@@ -229,7 +327,7 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
               <div key={v.id}>
                 <div
                   className={`tree-vol ${!isFlat && isVolActive(v.id) ? "active" : ""}`}
-                  onClick={isFlat ? () => setVolCollapsed((c) => ({ ...c, [v.id]: !(c[v.id] === true) })) : () => setView({ kind: "volume", volumeId: v.id })}
+                  onClick={isFlat ? () => setVolCollapsed((c) => ({ ...c, [v.id]: !(c[v.id] === true) })) : () => navigate({ kind: "volume", volumeId: v.id })}
                   title={isFlat ? (isCollapsed ? "点击展开章节列表" : "点击收起章节列表") : "点击查看/编辑本卷总纲"}
                   style={isFlat ? { cursor: "pointer" } : undefined}
                 >
@@ -251,26 +349,39 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
                     <>{v.vol_no}卷 · {v.title || "未命名卷"}</>
                   )}
                   {!isFlat && v.chapters.length === 0 && <span style={{ color: "var(--text-faint)", fontWeight: 400 }}>（粗略）</span>}
-                  {!isFlat && v.chapters.length > 0 && <span className={`dot ${v.status}`} style={{ marginLeft: 6 }} />}
                 </div>
                 {!isCollapsed && v.chapters.map((ch) => (
                   <div
                     key={ch.id}
-                    className={`tree-ch ${view.kind === "detail" && view.chapterId === ch.id ? "active" : ""}${view.kind === "edit" && view.chapterId === ch.id ? " active" : ""}`}
-                    onClick={() => setView({ kind: "detail", chapterId: ch.id })}
+                    className={`tree-ch ${view.kind === "detail" && view.chapterId === ch.id ? "active" : ""}${(view.kind === "edit" || view.kind === "modify") && view.chapterId === ch.id ? " active" : ""}`}
+                    onClick={() => navigate(view.kind === "modify" ? { kind: "modify", chapterId: ch.id } : { kind: "detail", chapterId: ch.id })}
                   >
                     <span className="no">{ch.chapter_no}</span>
+                    <span
+                      className={`st-dot ${ch.status === "confirmed" ? "ok" : "draft"}`}
+                      title={ch.status === "confirmed" ? "已确认" : "草稿"}
+                    />
                     <span className="t">{ch.title || "未命名章"}</span>
-                    <span className={`dot ${ch.status}`} title={ch.status === "confirmed" ? "已确认" : "草稿"} />
-                    {ch.locked && <span title="🔒 已锁定定稿：重生成章纲时保留、后续规划以本章为事实依据" style={{ marginLeft: 2, fontSize: 11 }}>🔒</span>}
-                    <button
-                      className="tree-edit"
-                      title="编辑正文"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setView({ kind: "edit", chapterId: ch.id });
-                      }}
-                    >✏️</button>
+                    {ch.attributes?.[0] && (
+                      <span className="st-tag" title={ch.attributes.join(" / ")}>{ch.attributes[0]}</span>
+                    )}
+                    <ChapterLockButton
+                      compact
+                      chapterId={ch.id}
+                      locked={ch.locked}
+                      settingsLocked={ch.settings_locked}
+                      onChanged={onChanged}
+                    />
+                    {view.kind !== "modify" && (
+                      <button
+                        className="tree-edit"
+                        title="编辑正文"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate({ kind: "edit", chapterId: ch.id });
+                        }}
+                      >✏️</button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -285,10 +396,10 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
       </aside>}
 
       {/* 中间主区 */}
-      <div className="content">
+      <div className="content" style={view.kind === "modify" ? { padding: 0 } : undefined}>
         {error && <div className="notice error">{error}</div>}
 
-        <div style={{ display: "flex", alignItems: "center", marginBottom: 14, gap: 10 }}>
+        {view.kind !== "modify" && <div style={{ display: "flex", alignItems: "center", marginBottom: 14, gap: 10 }}>
           <h2 style={{ fontSize: 17 }}>
             {story.title || "（未命名故事）"}
             <span className="badge faint" style={{ marginLeft: 10, verticalAlign: "2px" }}>
@@ -301,7 +412,7 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
             href={`#/story/${storyId}`}
             style={{ textDecoration: "none" }}
           >刷新</a>
-        </div>
+        </div>}
 
         {view.kind === "info" && <StoryInfoPanel detail={detail} onChanged={refreshDetail} />}
 
@@ -313,14 +424,14 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
             story={story}
             tree={tree ?? { volumes: [] }}
             onChanged={onChanged}
-            onOpenVolume={(volId) => setView({ kind: "volume", volumeId: volId })}
+            onOpenVolume={(volId) => navigate({ kind: "volume", volumeId: volId })}
           />
         )}
 
         {view.kind === "foreshadows" && (
           <ForeshadowPanel
             storyId={storyId}
-            onOpenChapter={(chapterId) => setView({ kind: "detail", chapterId })}
+            onOpenChapter={(chapterId) => navigate({ kind: "detail", chapterId })}
           />
         )}
 
@@ -342,8 +453,8 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
                 tree={tree ?? { volumes: [] }}
                 volumeId={view.volumeId}
                 onChanged={onChanged}
-                onOpenChapter={(chapterId) => setView({ kind: "detail", chapterId })}
-                onOpenEdit={(chapterId) => setView({ kind: "edit", chapterId })}
+                onOpenChapter={(chapterId) => navigate({ kind: "detail", chapterId })}
+                onOpenEdit={(chapterId) => navigate({ kind: "edit", chapterId })}
               />
             </div>
             {(() => {
@@ -378,20 +489,65 @@ export default function StoryWorkspacePage({ storyId }: { storyId: string }) {
               story={story}
               chapter={c}
               chapterId={view.chapterId}
-              onEdit={() => setView({ kind: "edit", chapterId: view.chapterId })}
+              onEdit={() => navigate({ kind: "edit", chapterId: view.chapterId })}
               onChanged={onChanged}
+            />
+          );
+        })()}
+
+        {view.kind === "modify" && (() => {
+          const c = allChapters.find((x) => x.id === view.chapterId) ?? null;
+          return (
+            <ChapterModifyMode
+              key={view.chapterId}
+              ref={modifyRef}
+              chapterId={view.chapterId}
+              chapter={c}
+              onExit={() => navigate({ kind: "edit", chapterId: view.chapterId })}
             />
           );
         })()}
 
         {view.kind === "edit" && (
           <ChapterEditor
+            key={view.chapterId}
             chapterId={view.chapterId}
             title={allChapters.find((c) => c.id === view.chapterId)?.title ?? ""}
-            onBack={() => setView({ kind: "detail", chapterId: view.chapterId })}
+            bookTitle={story.title || ""}
+            volTitle={editVolTitle}
+            onBack={() => navigate({ kind: "detail", chapterId: view.chapterId })}
+            onModify={() => navigate({ kind: "modify", chapterId: view.chapterId })}
+            onChanged={onChanged}
           />
         )}
       </div>
+
+      {pendingView && (
+        <div
+          className="modal-mask"
+          style={{ zIndex: 1200 }}
+          onMouseDown={(e) => { if (e.target === e.currentTarget) guardCancel(); }}
+        >
+          <div
+            className="card"
+            style={{ width: 460, maxWidth: "92vw", marginBottom: 0 }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="card-title">有未保存的修改</div>
+            <div className="card-sub" style={{ marginBottom: 10 }}>
+              修改模式里的正文还没保存。要保存后再离开吗？
+            </div>
+            {guardError && <div className="notice error" style={{ marginBottom: 10 }}>{guardError}</div>}
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button className="btn sm" disabled={guardSaving} onClick={guardCancel}>取消</button>
+              <button className="btn sm danger" disabled={guardSaving} onClick={guardDiscardAndLeave}>不保存离开</button>
+              <button className="btn sm primary" disabled={guardSaving} onClick={() => void guardSaveAndLeave()}>
+                {guardSaving ? "保存中…" : "保存并离开"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

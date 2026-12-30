@@ -316,22 +316,10 @@ function crossCheckStoryboardAndBrief(
   chapter: WritingContext["chapter"],
   warnings: WritingPreflightIssue[]
 ): void {
-  if (brief.card?.ending?.text) {
-    const last = sb.shots[sb.shots.length - 1];
-    if (last?.end_beat?.text && !hasOverlap(last.end_beat.text, brief.card.ending.text)) {
-      warnings.push(issue(
-        "ENDING_MISMATCH",
-        "warn",
-        `shot.${last.seq}.end_beat.text`,
-        "新分镜末镜落点与旧版策划卡结尾落点不一致；正文将优先采用分镜末镜。",
-        { scene: last.seq, hint: "如旧版结尾仍要保留，请同步修改末镜或旧版规格。" }
-      ));
-    }
-  }
   if (brief.forbidden?.length) {
     for (let i = 0; i < sb.shots.length; i += 1) {
       const s = sb.shots[i];
-      const actionText = [s.conflict_action, s.end_beat.text, ...s.reveals.map((r) => r.fact), ...s.supplements.map((x) => x.text)].join(" ");
+      const actionText = [s.conflict_action, ...s.reveals.map((r) => r.fact), ...s.supplements.map((x) => x.text)].join(" ");
       for (const ban of brief.forbidden) {
         if (hasOverlap(actionText, ban)) {
           warnings.push(issue(

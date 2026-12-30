@@ -4,21 +4,24 @@ import AILogsPanel from "../components/AILogsPanel";
 import type { Settings } from "../types";
 import { canDisableThinking, canUseLowEffort } from "../../lib/ai/thinking";
 
-const WORKFLOW_ORDER = ["material", "planner", "chapterOutline", "writer", "polisher", "assistant"] as const;
+const WORKFLOW_ORDER = ["material", "planner", "chapterOutline", "writer", "modify", "polisher", "deai", "deaiRevise", "assistant"] as const;
 const DEFAULT_WORKFLOW_PROVIDER = "deepseek";
 
 // 合并后的工作流分组说明（模型/思考/温度/输出上限/启用状态共用一张卡）
 const WORKFLOW_NOTES: Record<string, string> = {
   planner: "定稿归纳复用本卡片的模型、思考、温度、输出上限与启用状态。",
+  modify: "修改模式里的「AI 插入剧情」使用本卡片的模型、思考、温度、输出上限与启用状态；与成章、润色、AI 助手相互独立。",
   polisher: "文字与剧情复核、按复核报告修订复用本卡片的模型、思考、温度、输出上限与启用状态。",
+  deai: "第一阶段（只检不改）：逐段扫描识别病灶并输出 JSON 报告，推荐逻辑严密的模型（如 gpt-6-luna，关闭思考）。",
+  deaiRevise: "第二阶段（局部贴片动刀）：只对勾选的病灶段落做局部剪刀改写，未勾选段落物理隔离一字不动；推荐中文母语感强的模型（如 deepseek-v4-pro / qwen4-max，关闭思考）。",
   assistant: "AI 助手对话与动作规划使用本卡片的模型、思考、温度与输出上限；不会改变成章、分镜等生成工作流各用各的模型。"
 };
 
-const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, chapterOutline: 0.7, writer: 0.7, polisher: 0.4, storyReview: 0.2, assistant: 0.4 };
+const TEMP_DEFAULT: Record<string, number> = { material: 0.3, planner: 0.7, chapterOutline: 0.7, writer: 0.7, modify: 0.8, polisher: 0.4, deai: 0.3, deaiRevise: 0.35, storyReview: 0.2, assistant: 0.4 };
 
 // 输出上限默认/下限/标签（与后端 DEFAULT_MAX_TOKENS / MAX_TOKEN_MIN 一致；接口没返回时兜底）
-const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, chapterOutline: 32000, writer: 32000, polisher: 16000, storyReview: 32000, assistant: 16384, characters: 8000, summarize: 64 };
-const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, chapterOutline: 4096, writer: 4096, polisher: 4096, storyReview: 4096, assistant: 4096, characters: 4096, summarize: 64 };
+const BUDGET_DEFAULT: Record<string, number> = { material: 12000, planner: 16384, chapterOutline: 32000, writer: 32000, modify: 12000, polisher: 16000, deai: 32000, deaiRevise: 16000, storyReview: 32000, assistant: 16384, characters: 8000, summarize: 64 };
+const BUDGET_MIN: Record<string, number> = { material: 4096, planner: 4096, chapterOutline: 4096, writer: 4096, modify: 4096, polisher: 4096, deai: 4096, deaiRevise: 4096, storyReview: 4096, assistant: 4096, characters: 4096, summarize: 64 };
 const BUDGET_LABEL: Record<string, string> = { characters: "角色建议", summarize: "便签标题" };
 
 /** 把接口返回的数值表转成可编辑字符串表（展示默认值） */
@@ -534,7 +537,7 @@ export default function SettingsPage() {
     <div className="content">
       <h2 style={{ fontSize: 18, marginBottom: 4 }}>AI 设置</h2>
       <div className="card-sub" style={{ marginBottom: 12, fontSize: 12 }}>
-        左栏配各家 API（Key 存本机）；右栏编排 5 个工作流设置（资料分析 / 规划·定稿归纳 / 章纲·细纲 / 成章 / 润色·文字与剧情复核）用什么模型、思考、温度、输出上限与启用状态（不触发按钮就不会调用）。定稿归纳与规划共用设置；润色、文字与剧情复核、按复核报告修订共用设置。写作方法、写作要求、文风润色要求、故事模板和细纲方法论已移到 <a href="#/writing">写作设置</a>。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
+        左栏配各家 API（Key 存本机）；右栏编排 7 个工作流设置（资料分析 / 规划·定稿归纳 / 章纲·细纲 / 成章 / 润色·文字与剧情复核 / 去AI味 / AI 辅助）用什么模型、思考、温度、输出上限与启用状态（不触发按钮就不会调用）。定稿归纳与规划共用设置；润色、文字与剧情复核、按复核报告修订共用设置；去AI味单独使用自己的设置。写作方法、写作要求、文风润色要求、故事模板、分镜细纲方法论和去AI味提示词已移到 <a href="#/writing">写作设置</a>。输出上限过小会被推理截断成空输出，已设下限保护，可随时 ↩ 还原默认。两栏可分别收起。
       </div>
 
       <div className={`settings-cols${leftHidden ? " left-hide" : ""}${rightHidden ? " right-hide" : ""}`}>
@@ -591,7 +594,11 @@ export default function SettingsPage() {
                       ? "http://127.0.0.1:1234/v1"
                       : selected === "opencode"
                         ? "https://opencode.ai/inference/go/openai/v1"
-                        : "https://…/v1"
+                        : selected === "openai"
+                          ? "https://api.wenyunai.top/v1"
+                          : selected === "gemini_wenyunai"
+                            ? "https://api.wenyunai.top/v1"
+                            : "https://…/v1"
                   }
                 />
               </label>

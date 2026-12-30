@@ -7,6 +7,8 @@ const WORKFLOW_LABEL: Record<string, string> = {
   chapterOutline: "章纲 / 细纲",
   writer: "成章",
   polisher: "润色 / 文字与剧情复核",
+  deai: "去AI味 · 检测",
+  deaiRevise: "去AI味 · 改写",
   storyReview: "文字与剧情复核（旧）",
   assistant: "AI 辅助",
   "": "—"

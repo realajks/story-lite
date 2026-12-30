@@ -224,7 +224,7 @@ function buildSnapshot(storyId: string): string {
     }
     for (const c of v.chapters) {
       const lineTxt = c.lines?.length ? ` | 故事线：${c.lines.map((id) => lineNames.get(id) || id).join("、")}` : "";
-      out.push(`- [${c.id}] 第 ${c.chapter_no} 章《${c.title || "未命名"}》${c.locked ? " [锁定]" : ""} | 概要：${shortText(c.summary, 260)}${c.prose_summary ? ` | 定稿要旨：${shortText(c.prose_summary, 220)}` : ""}${lineTxt}`);
+      out.push(`- [${c.id}] 第 ${c.chapter_no} 章《${c.title || "未命名"}》${c.locked ? " [锁定]" : ""}${c.settings_locked ? " [章设定锁定]" : ""} | 概要：${shortText(c.summary, 260)}${c.prose_summary ? ` | 定稿要旨：${shortText(c.prose_summary, 220)}` : ""}${lineTxt}`);
     }
   }
   return out.join("\n");

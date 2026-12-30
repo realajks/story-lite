@@ -1,5 +1,5 @@
 import type {
-  AnalysisState, AssistantChatResponse, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyboard, StoryboardMethodConfig, Storyline, StorylineList, StoryReviewApplyResult, StoryReviewAutoHistory, StoryReviewAutoResult, StoryReviewRevision, StoryReviewView, SynopsisBeat, Volume, WorkRun
+  AnalysisState, AssistantChatResponse, Chapter, ChapterBrief, ChapterDetail, ChapterPlan, DeAIApplyResult, DeAIRevision, DeAIView, Foreshadow, ForeshadowList, MaterialFile, MaterialsIndex, Note, NoteScope, OutlineTree, PlotPoint, Settings, Story, StoryDetail, StoryQuestion, Storyboard, StoryboardMethodConfig, Storyline, StorylineList, StoryReviewApplyResult, StoryReviewAutoHistory, StoryReviewAutoResult, StoryReviewRevision, StoryReviewView, SynopsisBeat, Volume, WorkRun
 } from "../types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -167,12 +167,41 @@ export const storyReviewApi = {
     })
 };
 
+// ===== 去AI味（独立工作流）=====
+
+export const deaiApi = {
+  get: (chapterId: string) =>
+    req<DeAIView>(`/writer/chapters/${chapterId}/deai`),
+  /** 第一阶段：检测、标识并给出建议（只读） */
+  run: (chapterId: string, input?: { template?: string; style?: string }) =>
+    req<DeAIView>(`/writer/chapters/${chapterId}/deai`, {
+      method: "POST",
+      body: JSON.stringify(input ?? {})
+    }),
+  /** 第二阶段：按勾选的建议生成修订对照 */
+  revise: (chapterId: string, issueIds: string[], style?: string) =>
+    req<DeAIRevision>(`/writer/chapters/${chapterId}/deai/revise`, {
+      method: "POST",
+      body: JSON.stringify({ issue_ids: issueIds, ...(style ? { style } : {}) })
+    }),
+  pendingRevision: (chapterId: string) =>
+    req<{ result: DeAIRevision | null }>(`/writer/chapters/${chapterId}/deai/revise`),
+  clearPendingRevision: (chapterId: string) =>
+    req<{ ok: true }>(`/writer/chapters/${chapterId}/deai/revise`, { method: "DELETE" }),
+  applyRevision: (chapterId: string, input: { content: string; expected_updated_at: number; expected_scanned_at: number }) =>
+    req<DeAIApplyResult>(`/writer/chapters/${chapterId}/deai/apply`, {
+      method: "POST",
+      body: JSON.stringify(input)
+    })
+};
+
 // ===== 润色对照（后台完成但用户切页后恢复待应用结果）=====
 
 export interface PolishPreviewResult {
   original: string;
   polished: string;
   note: string;
+  polish_template?: string;
   content_updated_at: number;
 }
 
@@ -268,7 +297,7 @@ export const detailApi = {
   removePlotPoint: (id: string) => req<{ ok: true }>(`/detail/plot-points/${id}`, { method: "DELETE" })
 };
 
-// ===== 章节分镜细纲（微观剧情分镜）=====
+// ===== 章节分镜细纲（事件分镜）=====
 
 export const storyboardApi = {
   get: (chapterId: string) =>
@@ -287,6 +316,11 @@ export const storyboardApi = {
     req<{ storyboard: Storyboard; warnings: string[] }>(`/storyboards/chapters/${chapterId}/generate`, {
       method: "POST",
       body: JSON.stringify({ userIntent: userIntent ?? "", ...(method ? { method } : {}) })
+    }),
+  reanalyze: (chapterId: string) =>
+    req<{ storyboard: Storyboard; warnings: string[] }>(`/storyboards/chapters/${chapterId}/reanalyze`, {
+      method: "POST",
+      body: JSON.stringify({})
     })
 };
 
@@ -310,7 +344,7 @@ export const settingsApi = {
     provider?: string;
     providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string }>;
     temperature?: number;
-    perFeature?: { material?: number; planner?: number; chapterOutline?: number; writer?: number; polisher?: number; storyReview?: number };
+    perFeature?: { material?: number; planner?: number; chapterOutline?: number; writer?: number; modify?: number; polisher?: number; storyReview?: number; deai?: number; deaiRevise?: number; assistant?: number };
     maxTokens?: Record<string, number>;
     aiWriting?: boolean;
     workflowProvider?: Record<string, string>;

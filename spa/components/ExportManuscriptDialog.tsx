@@ -69,7 +69,7 @@ export default function ExportManuscriptDialog({
 
         {stats && (
           <div className="ed-stat" style={{ marginBottom: 12 }}>
-            共 {stats.totalChapters} 章 · 已写 {stats.written} 章 · 锁定定稿 {stats.locked} 章 · 约 {stats.words.toLocaleString()} 字
+            共 {stats.totalChapters} 章 · 已写 {stats.written} 章 · 正文锁 {stats.locked} 章 · 约 {stats.words.toLocaleString()} 字
           </div>
         )}
 
@@ -87,8 +87,8 @@ export default function ExportManuscriptDialog({
               disabled={Boolean(noLocked)}
               onChange={() => setScope("locked")}
             />
-            仅锁定定稿（{stats ? stats.locked : "…"} 章）
-            {noLocked && <span className="ed-stat">—— 还没有锁定章</span>}
+            仅正文锁（定稿）（{stats ? stats.locked : "…"} 章）
+            {noLocked && <span className="ed-stat">—— 还没有正文锁章节</span>}
           </span>
         </label>
 

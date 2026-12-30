@@ -413,6 +413,7 @@ function prepareOne(ctx: Context, raw: RawAssistantAction, index: number): Prepa
       const found = ctx.chapterById.get(p.id);
       if (!found) return fail(`章节不存在：${p.id}`);
       if (found.chapter.locked) return fail("锁定章节只能参考，不能修改；请让用户先解除锁定。");
+      if (found.chapter.settings_locked) return fail("本章章设定已锁定，不能由 AI 修改章设定；请让用户在章设定里手动修改或先解除章设定锁。");
       for (const lid of p.lines ?? []) if (!ctx.storylineIds.has(lid)) return fail(`故事线不存在：${lid}`);
       return { type, params: p as unknown as Record<string, unknown>, kind: "mutation", destructive: false, summary: `修改${chapterLabel(found.chapter)}` };
     }
@@ -618,6 +619,8 @@ async function runOne(ctx: Context, action: PreparedAssistantAction): Promise<As
     }
     if (type === "chapter.update") {
       const id = String(params.id);
+      const cur = ctx.chapterById.get(id)?.chapter;
+      if (cur?.settings_locked) throw new Error("本章章设定已锁定，不能由 AI 修改；请在章设定里手动修改或先解除锁定");
       const patch = { ...params } as Record<string, unknown>;
       delete patch.id;
       const ch = updateChapter(id, patch as never);

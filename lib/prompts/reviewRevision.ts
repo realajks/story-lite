@@ -59,8 +59,10 @@ export function reviewRevisionUserPrompt(input: {
   report: StoryReviewReport;
   rules: string;
   tagRules?: Record<string, string>;
+  highlightRule?: string;
+  highlightShots?: { seq: number; title: string; reason?: string; role?: string }[];
 }): string {
-  const { chapterNo, title, content, report, rules, tagRules } = input;
+  const { chapterNo, title, content, report, rules, tagRules, highlightRule, highlightShots } = input;
   const narrativeIssues = report.issues.filter((i) =>
     i.category !== "ex_post_emotion" && i.category !== "weak_hook" && i.category !== "ai_flavor"
   );
@@ -85,6 +87,17 @@ export function reviewRevisionUserPrompt(input: {
   const tagLines = tagRules && Object.keys(tagRules).length
     ? Object.entries(tagRules).map(([tag, rule]) => `### ${tag}\n${rule}`).join("\n\n")
     : "（本故事的写作要求里没有对应分镜标签写法，或报告未提供标签。）";
+  const highlightLines = highlightShots?.length
+    ? highlightShots.map((s) => {
+        const role = s.role === "main" ? "主重头戏" : s.role === "secondary" ? "副重头戏" : "重头戏";
+        return `- ${role}：镜${s.seq}《${s.title}》${s.reason ? `：${s.reason}` : ""}`;
+      }).join("\n")
+    : "（本章未标记重头戏）";
+  const highlightSection =
+    highlightShots?.length
+      ? `\n\n## 本章重头戏（修订时保持其展开程度与写法）\n${highlightLines}` +
+        (highlightRule?.trim() ? `\n\n## 重头戏写作要求\n${highlightRule.trim()}` : "")
+      : "";
 
   return `请根据复核报告修订以下章节正文。
 
@@ -116,5 +129,5 @@ ${connectorLines}
 ${rules || "（无）"}
 
 ## 分镜标签写作要求（供修订时对照）
-${tagLines}`;
+${tagLines}${highlightSection}`;
 }

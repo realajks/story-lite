@@ -81,7 +81,7 @@ export function useJobEndRefresh(running: boolean, refresh: () => void | Promise
 /** 判断某任务是否在跑（供按钮禁用）：同一 story 下规划类任意 / 正文类同 kind 同对象 */
 export function jobBusy(jobs: JobInfo[], matcher: { kind?: string; storyId: string; volumeId?: string; chapterId?: string }): boolean {
   const PLAN = new Set(["outline", "volume_regen", "volume_draft", "volume_synopsis", "chapter_plan", "detail", "chapter_analyze", "character_suggest", "storyboard"]);
-  const REVIEW_CONFLICT = new Set(["writer", "polish", "story_review"]);
+  const REVIEW_CONFLICT = new Set(["writer", "polish", "story_review", "deai"]);
   return jobs.some((j) => {
     if (j.storyId !== matcher.storyId) return false;
     // 批量成章期间同一故事独占：任何按钮都视为忙；批量本身也等其它任务结束

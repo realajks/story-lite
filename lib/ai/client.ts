@@ -190,6 +190,8 @@ export class AIClient {
     if (this.setting.apiKey) h.Authorization = `Bearer ${this.setting.apiKey}`;
     // OpenCode Go 必需：缺少会话头会返回 400 MissingSessionID
     if (this.provider === "opencode") h["x-opencode-session"] = OPENCODE_SESSION_ID;
+    // OpenAI（wenyunai 中转）来源配置要求：固定请求头（与 Codex 配置里的 http_headers 一致）
+    if (this.provider === "openai") h["x-openai-actor-authorization"] = "local-image-extension";
     return h;
   }
 

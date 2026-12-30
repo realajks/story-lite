@@ -20,6 +20,7 @@ export async function POST(req: NextRequest) {
       volume: { id: sel.volume.id, vol_no: sel.volume.vol_no, title: sel.volume.title },
       selected: sel.selected.map((c) => ({
         id: c.id, chapter_no: c.chapter_no, title: c.title,
+        settings_locked: Boolean(c.settings_locked),
         has_content: Boolean(getChapterContent(c.id)?.user_version?.trim() || getChapterContent(c.id)?.ai_draft?.trim())
       })),
       skippedLocked: sel.skippedLocked.map((c) => ({ id: c.id, chapter_no: c.chapter_no, title: c.title }))

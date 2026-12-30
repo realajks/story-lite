@@ -4,6 +4,7 @@ import { runChapterDigest } from "./proseDigest.js";
 import { runStoryReview } from "../review/storyReview.js";
 import { clearChapterForRewrite } from "./chapterRewrite.js";
 import { getChapter } from "./outline.js";
+import { CHAPTER_LOCKED_MESSAGE } from "./content.js";
 import { getChapterContent } from "./content.js";
 import { getSettings, isWorkflowEnabled, resolveClientFor } from "./settings.js";
 import { launchJob } from "./jobs.js";
@@ -34,6 +35,7 @@ export function startChapterWriteRun(
 ): ChapterWriteRunStart {
   const ch = getChapter(chapterId);
   if (!ch) throw new Error("章节不存在");
+  if (ch.locked) throw new Error(CHAPTER_LOCKED_MESSAGE);
 
   const settings = getSettings();
   const digestEnabled = settings.digestEnabled !== false && isWorkflowEnabled("planner");

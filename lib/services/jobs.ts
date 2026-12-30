@@ -23,8 +23,10 @@ export type JobKind =
   | "detail"         // 细纲生成
   | "chapter_analyze" // 章设定分析（剧情概要 → 属性/情绪/结构字段，只读建议）
   | "character_suggest" // AI 建议角色（剧情概述+卷纲 → 角色候选卡，不落库）
-  | "storyboard"      // 章节分镜细纲（微观剧情分镜）
+  | "storyboard"      // 章节分镜细纲（事件分镜）
   | "story_review"    // 成稿文字与剧情复核（只读报告）
+  | "deai"           // 去AI味检测 / 按建议修改
+  | "insert"         // 修改模式：AI 插入一段剧情（只生成预览，插入由前端确认）
   | "writer"         // 成章（流式）
   | "polish"         // 润色
   | "notes"          // 便签总结
@@ -58,7 +60,7 @@ const PLAN_KINDS: JobKind[] = ["outline", "volume_regen", "volume_draft", "volum
  * 同章正文互斥任务：成章 / 润色 / 定稿归纳（复用 polish）/ 按复核修订（复用 polish）/
  * 文字与剧情复核。它们任一在跑时，同章其它正文类任务都等待完成，避免读到半成品。
  */
-const REVIEW_CONFLICT_KINDS = new Set<JobKind>(["writer", "polish", "story_review"]);
+const REVIEW_CONFLICT_KINDS = new Set<JobKind>(["writer", "polish", "story_review", "deai", "insert"]);
 
 const jobs = new Map<string, JobInfo>();
 /** 批量成章的停止请求（按 storyId：当前章写完后停止，不打断正在生成的章） */

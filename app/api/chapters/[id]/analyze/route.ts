@@ -16,6 +16,9 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   try {
     const ch = getChapter(id);
     if (!ch) return NextResponse.json({ error: "章节不存在" }, { status: 404 });
+    if (ch.settings_locked) {
+      return NextResponse.json({ error: "本章章设定已锁定：请在章设定里先解除锁定，再做 AI 分析（手动修改不受影响）。" }, { status: 409 });
+    }
     if (!(ch.summary ?? "").trim()) {
       return NextResponse.json({ error: "本章剧情概要为空：请先填写「本章剧情概要」，再点 AI 分析。" }, { status: 400 });
     }

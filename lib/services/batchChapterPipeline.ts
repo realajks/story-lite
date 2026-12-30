@@ -117,24 +117,27 @@ interface StepDesc {
 
 function buildSteps(
   selected: ChapterRow[],
+  settingsWritable: ChapterRow[],
   clients: { planner: AIClient; chapterOutline: AIClient; writer: AIClient; polisher: AIClient | null },
   stopStage: BatchPipelineStopStage
 ): StepDesc[] {
   const rank = batchStopStageRank(stopStage);
   const out: StepDesc[] = [];
-  out.push({
-    role: "settings",
-    label: `批量生成章设定（${selected.length} 章）`,
-    stage: "章设定",
-    model: clients.planner.model,
-    workflow: "planner"
-  });
-  for (const c of selected) {
+  if (settingsWritable.length > 0) {
     out.push({
-      role: "analysis", chapterId: c.id, chapterNo: c.chapter_no, chapterTitle: c.title,
-      label: stepLabel(c), stage: "分析相关信息",
-      model: clients.chapterOutline.model, workflow: "chapterOutline"
+      role: "settings",
+      label: `批量生成章设定（${settingsWritable.length} 章${selected.length > settingsWritable.length ? `，跳过 ${selected.length - settingsWritable.length} 章章设定已锁定` : ""}）`,
+      stage: "章设定",
+      model: clients.planner.model,
+      workflow: "planner"
     });
+    for (const c of settingsWritable) {
+      out.push({
+        role: "analysis", chapterId: c.id, chapterNo: c.chapter_no, chapterTitle: c.title,
+        label: stepLabel(c), stage: "分析相关信息",
+        model: clients.chapterOutline.model, workflow: "chapterOutline"
+      });
+    }
   }
   if (rank >= 1) {
     out.push({
@@ -237,6 +240,11 @@ export function startBatchChapterPipeline(input: BatchPipelineInput): BatchPipel
   const rank = batchStopStageRank(stopStage);
   const audit = stopStage === "audit";
   const stageLabel = BATCH_STOP_STAGE_LABEL[stopStage];
+  const settingsLocked = selection.selected.filter((c) => c.settings_locked);
+  const settingsWritable = selection.selected.filter((c) => !c.settings_locked);
+  if (rank === 0 && settingsWritable.length === 0) {
+    throw new Error("本批章节的章设定均已锁定，无法生成章设定；请把执行阶段选到分镜或正文，或先解除章设定锁。");
+  }
   const planner = requireClient("planner");
   const chapterOutline = requireClient("chapterOutline");
   const writer = rank >= 2 ? requireClient("writer") : null;
@@ -250,7 +258,7 @@ export function startBatchChapterPipeline(input: BatchPipelineInput): BatchPipel
     throw new Error(`「${conflict.label}」正在进行中，请等待任务结束后再启动批量成章。`);
   }
 
-  const descs = buildSteps(selection.selected, clients, stopStage);
+  const descs = buildSteps(selection.selected, settingsWritable, clients, stopStage);
   const defs: NewWorkStep[] = descs.map((d) => ({
     label: d.label,
     stage: d.stage,
@@ -298,9 +306,9 @@ export function startBatchChapterPipeline(input: BatchPipelineInput): BatchPipel
         runId: run.id
       },
       async (update, signal) => {
-        // ① 章设定：一次规划调用生成/重写本批所有未锁定章的章设定
-        {
-          const label = `批量成章 · 章设定（${selection.selected.length} 章）`;
+        // ① 章设定：一次规划调用生成/重写本批未锁定章设定、且未锁章设定的章节的章设定
+        if (settingsWritable.length > 0) {
+          const label = `批量成章 · 章设定（${settingsWritable.length} 章）`;
           update({ label });
           startWorkStep(run.id, settingsStepId);
           try {
@@ -308,7 +316,7 @@ export function startBatchChapterPipeline(input: BatchPipelineInput): BatchPipel
               planner,
               input.storyId,
               input.volumeId,
-              selection.selected.map((c) => c.id),
+              settingsWritable.map((c) => c.id),
               { targetPlot, specifiedPlot, signal, userIntent: input.userIntent }
             );
             finishWorkStep(run.id, settingsStepId, "done", {
@@ -324,15 +332,15 @@ export function startBatchChapterPipeline(input: BatchPipelineInput): BatchPipel
           }
         }
 
-        // ② 批量分析相关信息（逐章）
-        for (let i = 0; i < selection.selected.length; i++) {
-          const c = selection.selected[i];
+        // ② 批量分析相关信息（逐章；章设定已锁定的章节跳过）
+        for (let i = 0; i < settingsWritable.length; i++) {
+          const c = settingsWritable[i];
           const sid = findId("analysis", c.id);
           if (!sid) continue;
           startWorkStep(run.id, sid);
           update({
             label: `批量成章 · 分析相关信息 第 ${c.chapter_no} 章`,
-            progress: { current: i + 1, total: selection.selected.length, chapterNo: c.chapter_no, chapterTitle: c.title }
+            progress: { current: i + 1, total: settingsWritable.length, chapterNo: c.chapter_no, chapterTitle: c.title }
           });
           try {
             const r = await analyzeChapterSettings(chapterOutline, c.id, { signal });
@@ -352,7 +360,7 @@ export function startBatchChapterPipeline(input: BatchPipelineInput): BatchPipel
 
         if (rank < 1) {
           return {
-            work_summary: `已完成到章纲阶段（${selection.selected.length} 章）；旧正文/旧分镜未改动。`,
+            work_summary: `已完成到章纲阶段（${selection.selected.length} 章${settingsLocked.length ? `，其中 ${settingsLocked.length} 章章设定已锁定、未做章设定重写与分析` : ""}）；旧正文/旧分镜未改动。`,
             warnings: []
           };
         }
@@ -502,12 +510,12 @@ export function startBatchChapterPipeline(input: BatchPipelineInput): BatchPipel
           }
         }
 
-        if (warnings.length) appendWorkLog(run.id, settingsStepId, "info", warnings.join("\n"));
+        if (warnings.length && settingsStepId) appendWorkLog(run.id, settingsStepId, "info", warnings.join("\n"));
         return {
           work_summary:
             stopStage === "audit"
-              ? `已完成到审计阶段（${selection.selected.length} 章）。`
-              : `已完成到正文阶段（${selection.selected.length} 章）；未开启评分修订。`,
+              ? `已完成到审计阶段（${selection.selected.length} 章${settingsLocked.length ? `，其中 ${settingsLocked.length} 章沿用已锁定的章设定` : ""}）。`
+              : `已完成到正文阶段（${selection.selected.length} 章${settingsLocked.length ? `，其中 ${settingsLocked.length} 章沿用已锁定的章设定` : ""}）；未开启评分修订。`,
           generated: selection.selected.map((c) => c.id),
           chapters_count: selection.selected.length,
           warnings

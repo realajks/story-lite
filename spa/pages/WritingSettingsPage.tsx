@@ -55,14 +55,27 @@ export default function WritingSettingsPage() {
   const [styleMsg, setStyleMsg] = useState("");
   const [styleBusy, setStyleBusy] = useState(false);
 
-  // 文风润色要求（与写作要求配对）
+  // 文风润色要求（独立模板库，可从通用母版派生题材润色模板）
   const [polishList, setPolishList] = useState<string[]>([]);
   const [polishDefault, setPolishDefault] = useState("默认润色要求");
   const [polishModal, setPolishModal] = useState<string | null>(null);
   const [polishContent, setPolishContent] = useState("");
+  const [polishNewName, setPolishNewName] = useState("");
+  const [polishNewBase, setPolishNewBase] = useState("");
   const [polishMsg, setPolishMsg] = useState("");
   const [polishBusy, setPolishBusy] = useState(false);
   const [polishDelBusy, setPolishDelBusy] = useState("");
+
+  // 去AI味提示词库（独立于润色 / 文字与剧情复核）
+  const [deaiList, setDeaiList] = useState<string[]>([]);
+  const [deaiDefault, setDeaiDefault] = useState("默认去AI味提示词");
+  const [deaiModal, setDeaiModal] = useState<string | null>(null);
+  const [deaiContent, setDeaiContent] = useState("");
+  const [deaiNewName, setDeaiNewName] = useState("");
+  const [deaiNewBase, setDeaiNewBase] = useState("");
+  const [deaiMsg, setDeaiMsg] = useState("");
+  const [deaiBusy, setDeaiBusy] = useState(false);
+  const [deaiDelBusy, setDeaiDelBusy] = useState("");
 
   const refreshSkills = useCallback(async () => {
     try {
@@ -88,6 +101,10 @@ export default function WritingSettingsPage() {
     fetch("/api/styles/polish-templates").then((r) => r.json()).then((d) => {
       setPolishList(d.templates ?? []);
       if (d.default) setPolishDefault(d.default);
+    }).catch(() => { /* ignore */ });
+    fetch("/api/deai-templates").then((r) => r.json()).then((d) => {
+      setDeaiList(d.templates ?? []);
+      if (d.default) setDeaiDefault(d.default);
     }).catch(() => { /* ignore */ });
   }, []);
 
@@ -234,7 +251,7 @@ export default function WritingSettingsPage() {
     try {
       const res = await fetch("/api/styles/templates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, base: styleNewBase || undefined }) });
       const d = await res.json(); if (!res.ok) throw new Error(d.error ?? "创建失败");
-      setStyleNewName(""); setStyleNewBase(""); setStyleMsg("已创建，并自动配对对应的文风润色要求。"); await refreshStyles();
+      setStyleNewName(""); setStyleNewBase(""); setStyleMsg("已创建写作要求。"); await refreshStyles();
     } catch (e) { setStyleMsg((e as Error).message); } finally { setStyleBusy(false); }
   };
   const openStyle = async (name: string) => {
@@ -251,7 +268,7 @@ export default function WritingSettingsPage() {
     } catch (e) { setStyleMsg((e as Error).message); } finally { setStyleBusy(false); }
   };
   const delStyle = async (name: string) => {
-    if (!window.confirm(`删除写作要求「${name}」？会同时删除对应的文风润色要求。`)) return;
+    if (!window.confirm(`删除写作要求「${name}」？`)) return;
     setStyleBusy(true); setStyleMsg("");
     try {
       const res = await fetch(`/api/styles/templates/${encodeURIComponent(name)}`, { method: "DELETE" });
@@ -261,6 +278,22 @@ export default function WritingSettingsPage() {
   };
 
   // ===== 文风润色要求 =====
+  const createPolish = async () => {
+    const name = polishNewName.trim(); if (!name) return;
+    setPolishBusy(true); setPolishMsg("");
+    try {
+      const res = await fetch("/api/styles/polish-templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, base: polishNewBase || undefined })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error ?? "创建失败");
+      setPolishNewName(""); setPolishNewBase("");
+      setPolishMsg("已新建润色模板，点铅笔图标即可编辑。");
+      await refreshStyles();
+    } catch (e) { setPolishMsg((e as Error).message); } finally { setPolishBusy(false); }
+  };
   const openPolish = async (name: string) => {
     setPolishModal(name); setPolishMsg("");
     try { const r = await fetch(`/api/styles/polish-templates/${encodeURIComponent(name)}`); const d = await r.json(); setPolishContent(d.content ?? ""); } catch (e) { setPolishMsg((e as Error).message); }
@@ -285,13 +318,70 @@ export default function WritingSettingsPage() {
     } catch (e) { setPolishMsg((e as Error).message); } finally { setPolishDelBusy(""); }
   };
 
+  // ===== 去AI味提示词 =====
+  const refreshDeai = async () => {
+    try {
+      const r = await fetch("/api/deai-templates");
+      const d = await r.json();
+      setDeaiList(d.templates ?? []);
+      if (d.default) setDeaiDefault(d.default);
+    } catch { /* ignore */ }
+  };
+  const createDeai = async () => {
+    const name = deaiNewName.trim(); if (!name) return;
+    setDeaiBusy(true); setDeaiMsg("");
+    try {
+      const res = await fetch("/api/deai-templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, base: deaiNewBase || undefined })
+      });
+      const d = await res.json(); if (!res.ok) throw new Error(d.error ?? "创建失败");
+      setDeaiNewName(""); setDeaiNewBase("");
+      setDeaiMsg("已创建，点「✏️ 编辑」查看或修改。");
+      await refreshDeai();
+    } catch (e) { setDeaiMsg((e as Error).message); } finally { setDeaiBusy(false); }
+  };
+  const openDeai = async (name: string) => {
+    setDeaiModal(name); setDeaiMsg("");
+    try {
+      const r = await fetch(`/api/deai-templates/${encodeURIComponent(name)}`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "读取失败");
+      setDeaiContent(d.content ?? "");
+    } catch (e) { setDeaiMsg((e as Error).message); }
+  };
+  const saveDeai = async () => {
+    if (!deaiModal) return;
+    setDeaiBusy(true); setDeaiMsg("");
+    try {
+      const res = await fetch(`/api/deai-templates/${encodeURIComponent(deaiModal)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: deaiContent })
+      });
+      const d = await res.json(); if (!res.ok) throw new Error(d.error ?? "保存失败");
+      setDeaiModal(null);
+    } catch (e) { setDeaiMsg((e as Error).message); } finally { setDeaiBusy(false); }
+  };
+  const delDeai = async (name: string) => {
+    if (name === deaiDefault) return;
+    if (!window.confirm(`删除去AI味提示词「${name}」？`)) return;
+    setDeaiDelBusy(name); setDeaiMsg("");
+    try {
+      const res = await fetch(`/api/deai-templates/${encodeURIComponent(name)}`, { method: "DELETE" });
+      const d = await res.json(); if (!res.ok) throw new Error(d.error ?? "删除失败");
+      await refreshDeai();
+    } catch (e) { setDeaiMsg((e as Error).message); } finally { setDeaiDelBusy(""); }
+  };
+
   const mainSkills = MAIN_ORDER.map((n) => skills.find((s) => s.name === n)).filter(Boolean) as SkillInfo[];
 
   return (
     <div className="content">
       <h2 style={{ fontSize: 18, marginBottom: 4 }}>写作设置</h2>
       <div className="card-sub" style={{ marginBottom: 12, fontSize: 12 }}>
-        这里放与“怎么写/怎么复核”有关的规则：写作方法（含文字与剧情复核）、写作要求、文风润色要求、故事模板、分镜细纲方法论。模型、温度、输出上限等仍在 <a href="#/settings">AI 设置</a>。
+        这里放与“怎么写/怎么复核”有关的规则：写作方法（含文字与剧情复核）、写作要求、文风润色要求、故事模板、分镜细纲方法论、去AI味提示词。模型、温度、输出上限等仍在 <a href="#/settings">AI 设置</a>。
       </div>
 
       <section className="set-col" style={{ marginTop: 0 }}>
@@ -384,7 +474,7 @@ export default function WritingSettingsPage() {
             {styleList.map((n) => <option key={n} value={n}>以「{n}」为底</option>)}
           </select>
           <button className="btn sm primary" disabled={styleBusy} onClick={() => void createStyle()}>新建写作要求</button>
-          <span className="ed-stat">增删会自动配对对应的文风润色要求。</span>
+          <span className="ed-stat">与「文风润色要求」独立管理，不再自动连带增删。</span>
         </div>
       </section>
 
@@ -393,10 +483,10 @@ export default function WritingSettingsPage() {
           <span>🎨 文风润色要求</span>
         </div>
         <div className="card-sub" style={{ marginBottom: 8, fontSize: 12 }}>
-          润色时按当前章选择的写作要求读取对应的润色要求；它只负责句法、段落、标点、用词、字数感等文字质量，不改变剧情事实、人物视角和章末落点。
+          独立润色模板库：保留「默认润色要求」作为通用母版，可按需派生权谋、情感、喜剧、武侠、玄幻等题材润色模板。润色时只处理文字质量，不改变剧情事实、人物视角和章末落点。
         </div>
         {polishMsg && <div className="notice" style={{ marginBottom: 8, fontSize: 12 }}>{polishMsg}</div>}
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
           {polishList.map((n) => (
             <span key={n} className="tpl-chip">
               🎨 {n}
@@ -410,8 +500,48 @@ export default function WritingSettingsPage() {
             </span>
           ))}
         </div>
-        <div className="ed-stat" style={{ marginTop: 8, fontSize: 11 }}>
-          默认润色要求不可删除；其余润色要求可单独删除，对应写作要求会保留。配对项在新建/删除写作要求时自动创建/删除。
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <input className="ed-input" style={{ width: 170 }} placeholder="新模板名（如：喜剧润色要求）" value={polishNewName} onChange={(e) => setPolishNewName(e.target.value)} />
+          <select className="ed-input" style={{ width: 190 }} value={polishNewBase} onChange={(e) => setPolishNewBase(e.target.value)}>
+            <option value="">以「{polishDefault}」为底</option>
+            {polishList.map((n) => <option key={n} value={n}>以「{n}」为底</option>)}
+          </select>
+          <button className="btn sm primary" disabled={polishBusy} onClick={() => void createPolish()}>新建模板</button>
+          <span className="ed-stat">默认润色要求不可删除；其余模板可独立新建、编辑、删除。</span>
+        </div>
+      </section>
+
+      <section className="set-col" style={{ marginTop: 14 }}>
+        <div className="set-col-head">
+          <span>🧹 去AI味提示词</span>
+        </div>
+        <div className="card-sub" style={{ marginBottom: 8, fontSize: 12 }}>
+          独立于润色与文字复核，只服务「去AI味」工作流：检测与按建议改写都会读取这里选中的模板。
+          默认模板来自 humanizer-zh 的 31 条检查点（MIT），并补充了小说语境下的保留边界。可在章节编辑器的「去AI味」卡片里选择模板；新建时可以以任一已有模板为底。
+        </div>
+        {deaiMsg && <div className="notice" style={{ marginBottom: 8, fontSize: 12 }}>{deaiMsg}</div>}
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+          {deaiList.map((n) => (
+            <span key={n} className="tpl-chip">
+              🧹 {n}
+              {n === deaiDefault && <span className="ed-stat">默认</span>}
+              <button className="chip-act" title="编辑" onClick={() => void openDeai(n)}>✏️</button>
+              {n !== deaiDefault && (
+                <button className="chip-act danger" title="删除" disabled={deaiDelBusy === n} onClick={() => void delDeai(n)}>
+                  🗑
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <input className="ed-input" style={{ width: 170 }} placeholder="新模板名" value={deaiNewName} onChange={(e) => setDeaiNewName(e.target.value)} />
+          <select className="ed-input" style={{ width: 190 }} value={deaiNewBase} onChange={(e) => setDeaiNewBase(e.target.value)}>
+            <option value="">以「{deaiDefault}」为底</option>
+            {deaiList.map((n) => <option key={n} value={n}>以「{n}」为底</option>)}
+          </select>
+          <button className="btn sm primary" disabled={deaiBusy} onClick={() => void createDeai()}>新建模板</button>
+          <span className="ed-stat">默认模板不可删除；其余模板可编辑、删除。</span>
         </div>
       </section>
 
@@ -513,6 +643,24 @@ export default function WritingSettingsPage() {
             <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
               <button className="btn sm primary" disabled={mBusy} onClick={() => void saveM()}>{mBusy ? "保存中…" : "保存"}</button>
               <button className="btn sm" onClick={() => setMModal(null)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deaiModal && (
+        <div className="modal-mask">
+          <div className="sticker-modal skill-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="sticker-modal-head">🧹 编辑去AI味提示词 · {deaiModal}</div>
+            <div className="ed-stat" style={{ marginBottom: 6 }}>
+              这里是「去AI味」工作流使用的规则正文。保存后即时生效；已经生成的检测报告会因模板变化而失效，需要重新检测。
+            </div>
+            {deaiMsg && <div className="notice error" style={{ marginBottom: 6, fontSize: 12 }}>{deaiMsg}</div>}
+            <textarea className="ed-input" rows={22} value={deaiContent} onChange={(e) => setDeaiContent(e.target.value)}
+              style={{ width: "100%", boxSizing: "border-box", resize: "vertical", fontFamily: "var(--mono)", fontSize: 12, lineHeight: 1.6 }} />
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              <button className="btn sm primary" disabled={deaiBusy} onClick={() => void saveDeai()}>{deaiBusy ? "保存中…" : "保存"}</button>
+              <button className="btn sm" onClick={() => setDeaiModal(null)}>关闭</button>
             </div>
           </div>
         </div>

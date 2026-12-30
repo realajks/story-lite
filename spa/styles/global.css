@@ -85,6 +85,8 @@ body {
 
 /* ===== 布局 ===== */
 .app { display: flex; flex-direction: column; height: 100%; }
+body.modify-focus .topbar { display: none; }
+
 .topbar {
   display: flex; align-items: center; gap: 12px;
   padding: 0 16px; height: 48px;
